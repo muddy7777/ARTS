@@ -231,6 +231,97 @@ def test_parent_anchored_cars_uses_one_setwise_call_for_siblings() -> None:
     )
 
 
+def test_cars_repairs_failed_child_before_tree_admission() -> None:
+    contract = load_contract(CONTRACT_PATH, SCHEMA)
+    broken = failing_candidate()
+    repaired_rationale = "由3x+2=14解得x=4，因此选择B。"
+    result = CARSParentAnchored(
+        AdaptiveSetwiseClient(
+            [
+                candidate(),
+                {"score": 6, "direction": "改进当前题目"},
+                broken,
+                {
+                    "changes": {
+                        "answer": "B",
+                        "rationale": repaired_rationale,
+                    }
+                },
+            ],
+            lambda row: 0 if row["rationale"] == repaired_rationale else 1,
+        ),
+        iterations=1,
+        depth_limit=1,
+        branch_width=1,
+        enforce_contract_call_budget=False,
+        setwise_repeats=1,
+    ).run(contract, "cars-immediate-repair")
+    assert result.cost.calls == 5
+    assert len(result.trace) == 2
+    assert all(row["hard_failure_count"] == 0 for row in result.trace)
+    assert result.trace[1]["action"] == "eqpr_reflection+repair_failures"
+    assert result.trace[1]["repair_history"][0]["before_failures"]
+    assert result.trace[1]["repair_history"][0]["after_failures"] == []
+
+
+def test_cars_search_abstention_never_calls_independent_verifier() -> None:
+    contract = load_contract(CONTRACT_PATH, SCHEMA)
+    unsupported = candidate()
+    unsupported["formal_representation"] = {
+        "kind": "unsupported",
+        "expression": "",
+        "symbols": {},
+        "tolerance": 1e-9,
+    }
+    result = CARSParentAnchored(
+        SequenceJSONClient(
+            [unsupported, {"score": 6, "direction": "继续探索"}]
+        ),
+        verification_client=SequenceJSONClient([]),
+        iterations=0,
+        enforce_contract_call_budget=False,
+    ).run(contract, "cars-no-search-fallback")
+    assert result.cost.calls == 2
+    assert (
+        result.trace[0]["layered_validation"]["path"]
+        == "deterministic-abstain"
+    )
+
+
+def test_cars_retries_no_progress_patch_with_failure_feedback() -> None:
+    contract = load_contract(CONTRACT_PATH, SCHEMA)
+    broken = failing_candidate()
+    result = CARSParentAnchored(
+        SequenceJSONClient(
+            [
+                broken,
+                {
+                    "changes": {
+                        "answer": broken["answer"],
+                        "rationale": broken["rationale"],
+                    }
+                },
+                {
+                    "changes": {
+                        "answer": "B",
+                        "rationale": "由3x+2=14解得x=4，因此选择B。",
+                    }
+                },
+                {"score": 6, "direction": "继续探索"},
+            ]
+        ),
+        iterations=0,
+        max_immediate_patch_rounds=2,
+        enforce_contract_call_budget=False,
+    ).run(contract, "cars-retry-stalled-patch")
+    assert result.cost.calls == 4
+    assert result.termination_reason != "unrepaired_root_failure"
+    assert result.trace[0]["hard_failure_count"] == 0
+    assert len(result.trace[0]["repair_history"]) == 2
+    assert result.trace[0]["repair_history"][0]["changed"] is False
+    assert result.trace[0]["repair_history"][1]["after_failures"] == []
+
+
 def test_incumbent_anchor_prevents_nontransitive_grandchild_gain() -> None:
     contract = load_contract(CONTRACT_PATH, SCHEMA)
     variants = []

@@ -208,12 +208,21 @@ def score_setwise_consensus(
     evidence_by_id: Mapping[str, Mapping[str, Any]] | None = None,
     repeats: int = 2,
     tie_break_repeat: bool = True,
+    adaptive_repeat: bool = False,
+    min_winner_confidence: float = 0.8,
     seed: int = 0,
 ) -> SetwiseConsensus:
-    """Repeated randomized setwise scoring mapped back to canonical IDs."""
+    """Randomized setwise scoring mapped back to canonical IDs.
+
+    In adaptive mode the first ranking is accepted when its winner confidence
+    is high enough. A second ranking is requested only for low confidence, and
+    a third tie-break is requested only when repeated winners disagree.
+    """
 
     if repeats < 1:
         raise ValueError("setwise repeats must be at least 1")
+    if not 0.0 <= min_winner_confidence <= 1.0:
+        raise ValueError("winner confidence threshold must be between 0 and 1")
     canonical_ids = [candidate_id for candidate_id, _ in candidates]
     item_by_id = dict(candidates)
     usage = UsageCost()
@@ -262,13 +271,25 @@ def score_setwise_consensus(
             )
         )
 
-    for repeat_index in range(repeats):
-        run_once(repeat_index)
+    run_once(0)
+    if adaptive_repeat:
+        first = canonical_rankings[0]
+        first_feedback = (first.feedback or {}).get(first.winner_id)
+        first_confidence = (
+            first_feedback.confidence if first_feedback is not None else 0.0
+        )
+        if first_confidence < min_winner_confidence:
+            for repeat_index in range(1, repeats):
+                run_once(repeat_index)
+    else:
+        for repeat_index in range(1, repeats):
+            run_once(repeat_index)
     if (
         tie_break_repeat
+        and len(canonical_rankings) > 1
         and len({ranking.winner_id for ranking in canonical_rankings}) > 1
     ):
-        run_once(repeats)
+        run_once(len(canonical_rankings))
 
     n = len(candidates)
     values = {candidate_id: 0.0 for candidate_id in canonical_ids}

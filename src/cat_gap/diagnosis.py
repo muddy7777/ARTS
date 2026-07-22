@@ -7,6 +7,7 @@ from .models import FindingStatus, VerificationReport
 
 
 class PatchType(str, Enum):
+    REPAIR_FAILURES = "repair_failures"
     NORMALIZE_SCHEMA = "normalize_schema"
     ALIGN_ANSWER = "align_answer"
     REBUILD_DISTRACTORS = "rebuild_distractors"
@@ -133,3 +134,36 @@ def diagnose(report: VerificationReport) -> list[PatchRequest]:
             )
         )
     return requests
+
+
+def merge_patch_requests(requests: list[PatchRequest]) -> PatchRequest:
+    """Merge simultaneous deterministic failures into one atomic repair."""
+
+    if not requests:
+        raise ValueError("cannot merge an empty patch request list")
+    target_codes = tuple(
+        dict.fromkeys(
+            code for request in requests for code in request.target_codes
+        )
+    )
+    allowed_fields = tuple(
+        dict.fromkeys(
+            field for request in requests for field in request.allowed_fields
+        )
+    )
+    allowed = set(allowed_fields)
+    protected_fields = tuple(
+        field
+        for field in dict.fromkeys(
+            field
+            for request in requests
+            for field in request.protected_fields
+        )
+        if field not in allowed
+    )
+    return PatchRequest(
+        PatchType.REPAIR_FAILURES,
+        target_codes,
+        allowed_fields,
+        protected_fields,
+    )

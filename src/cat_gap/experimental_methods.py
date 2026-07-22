@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .baselines import MethodResult
-from .diagnosis import PatchRequest, diagnose
+from .diagnosis import PatchRequest, diagnose, merge_patch_requests
 from .eqpr_scoring import CriticScore, objective_payload, score_with_eqpr_critic
 from .llm import JSONClient
 from .layered_verification import (
@@ -169,6 +169,8 @@ class SearchNode:
     relative_group_size: int | None = None
     comparison_anchor_id: int | None = None
     validation: LayeredVerification | None = None
+    setwise_repeats_used: int | None = None
+    repair_history: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def mean_value(self) -> float:
@@ -212,6 +214,10 @@ def search_trajectory(
             else None
         )
     return list(reversed(trajectory))
+
+
+def has_explicit_failures(report: VerificationReport) -> bool:
+    return any(finding.status.value == "fail" for finding in report.findings)
 
 
 def generate_search_root(
@@ -405,7 +411,10 @@ class CATGapRepairSearch:
         verification_client: JSONClient | None = None,
         setwise_repeats: int = 2,
         setwise_tie_break_repeat: bool = True,
+        setwise_adaptive_repeat: bool = False,
+        setwise_min_winner_confidence: float = 0.8,
         min_consensus_agreement: float = 2 / 3,
+        max_immediate_patch_rounds: int = 2,
     ):
         self.client = client
         self.iterations = iterations
@@ -424,7 +433,10 @@ class CATGapRepairSearch:
         self.verification_client = verification_client
         self.setwise_repeats = setwise_repeats
         self.setwise_tie_break_repeat = setwise_tie_break_repeat
+        self.setwise_adaptive_repeat = setwise_adaptive_repeat
+        self.setwise_min_winner_confidence = setwise_min_winner_confidence
         self.min_consensus_agreement = min_consensus_agreement
+        self.max_immediate_patch_rounds = max_immediate_patch_rounds
 
     def run(self, contract: GapContract, item_id: str) -> MethodResult:
         cost = UsageCost()
@@ -744,30 +756,46 @@ class CARSParentAnchored(CATGapRepairSearch):
             self.client, contract, item_id, cost
         )
         root_report = verify_candidate(root_item, contract)
+        root_item, root_report, root_repair_history = (
+            self._repair_before_admission(
+                contract,
+                root_item,
+                root_report,
+                cost,
+                initial_usage,
+                direction="修复初始候选中的确定性验证失败。",
+                branch=0,
+            )
+        )
+        if has_explicit_failures(root_report):
+            root_item.id = item_id
+            root_report.item_id = item_id
+            return MethodResult(
+                method=self.name,
+                item=root_item,
+                report=root_report,
+                cost=cost,
+                trace=[
+                    {
+                        "stage": "root_admission_rejected",
+                        "hard_failure_count": len(root_report.hard_failures),
+                        "repair_history": root_repair_history,
+                    }
+                ],
+                termination_reason="unrepaired_root_failure",
+            )
         root_validation = verify_with_independent_fallback(
-            self.verification_client,
+            None,
             contract,
             root_item,
             root_report,
         )
-        cost.add(root_validation.usage)
         # The absolute root critic is used only to obtain the first reflection
         # direction. It is not used as the CARS tree value.
         root_critic = score_with_eqpr_critic(
             self.client, contract, root_item
         )
         cost.add(root_critic.usage)
-        if root_validation.direction:
-            root_critic = CriticScore(
-                score=root_critic.score,
-                direction=(
-                    root_critic.direction
-                    + "；独立验证："
-                    + root_validation.direction
-                ),
-                usage=root_critic.usage,
-                model=root_critic.model,
-            )
         root = SearchNode(
             node_id=0,
             item=root_item,
@@ -778,6 +806,7 @@ class CARSParentAnchored(CATGapRepairSearch):
             cumulative_tokens=cost.total_tokens,
             path_relative_reward=0.0,
             validation=root_validation,
+            repair_history=root_repair_history,
         )
         nodes = {0: root}
         next_id = 1
@@ -800,18 +829,10 @@ class CARSParentAnchored(CATGapRepairSearch):
                     "relative selector returned a non-expandable depth-limit node"
                 )
             assert parent.report is not None
-            patches = diagnose(parent.report)
-            use_typed_patches = bool(patches)
-            branch_count = (
-                min(self.branch_width, len(patches))
-                if use_typed_patches
-                else self.branch_width
-            )
-            branch_priors = (
-                normalized_patch_priors(patches[:branch_count])
-                if use_typed_patches
-                else [1.0 / branch_count] * branch_count
-            )
+            if has_explicit_failures(parent.report):
+                raise RuntimeError("a deterministic-fail node entered the CARS tree")
+            branch_count = self.branch_width
+            branch_priors = [1.0 / branch_count] * branch_count
             generated: list[
                 tuple[
                     CandidateItem,
@@ -819,89 +840,60 @@ class CARSParentAnchored(CATGapRepairSearch):
                     UsageCost,
                     str,
                     float,
+                    list[dict[str, Any]],
                 ]
             ] = []
             for branch in range(branch_count):
                 if self._budget_reason(contract, cost):
                     break
                 generation_usage = UsageCost()
-                item: CandidateItem | None = None
-                if use_typed_patches:
-                    patch = patches[branch]
-                    messages = cat_patch_messages(
+                response = self.client.complete_json(
+                    eqpr_reflection_messages(
                         contract,
                         parent.item,
-                        parent.report.to_dict(),
-                        patch,
                         parent.direction,
                         branch,
+                        trajectory=search_trajectory(
+                            nodes, parent.node_id
+                        ),
                     )
-                    for attempt in range(2):
-                        if self._budget_reason(contract, cost):
-                            break
-                        response = self.client.complete_json(messages)
-                        cost.add(response.usage)
-                        generation_usage.add(response.usage)
-                        try:
-                            item = apply_candidate_patch(
-                                parent.item, response.payload, patch
-                            )
-                            break
-                        except ValueError:
-                            if attempt == 1:
-                                raise
-                            import json
-
-                            messages = [
-                                *messages,
-                                {
-                                    "role": "assistant",
-                                    "content": json.dumps(
-                                        response.payload,
-                                        ensure_ascii=False,
-                                        separators=(",", ":"),
-                                    )[:2000],
-                                },
-                                {
-                                    "role": "user",
-                                    "content": (
-                                        "上一个响应违反 Patch Schema。重新只输出 "
-                                        '{"changes":{...}}；键只能来自 allowed_fields。'
-                                    ),
-                                },
-                            ]
-                    action = patch.patch_type.value
-                else:
-                    response = self.client.complete_json(
-                        eqpr_reflection_messages(
-                            contract,
-                            parent.item,
-                            parent.direction,
-                            branch,
-                            trajectory=search_trajectory(
-                                nodes, parent.node_id
-                            ),
-                        )
-                    )
-                    cost.add(response.usage)
-                    generation_usage.add(response.usage)
-                    item = _item_from_response(
-                        response.payload, parent=parent.item
-                    )
-                    action = "eqpr_reflection"
-                if item is None:
-                    break
+                )
+                cost.add(response.usage)
+                generation_usage.add(response.usage)
+                item = _item_from_response(
+                    response.payload, parent=parent.item
+                )
+                action = "eqpr_reflection"
                 fingerprint = candidate_fingerprint(item)
                 if fingerprint in seen:
                     continue
                 seen.add(fingerprint)
+                report = verify_candidate(item, contract)
+                item, report, repair_history = self._repair_before_admission(
+                    contract,
+                    item,
+                    report,
+                    cost,
+                    generation_usage,
+                    direction=parent.direction,
+                    branch=branch,
+                )
+                if has_explicit_failures(report):
+                    continue
+                repaired_fingerprint = candidate_fingerprint(item)
+                if repaired_fingerprint != fingerprint:
+                    if repaired_fingerprint in seen:
+                        continue
+                    seen.add(repaired_fingerprint)
+                    action += "+repair_failures"
                 generated.append(
                     (
                         item,
-                        verify_candidate(item, contract),
+                        report,
                         generation_usage,
                         action,
                         branch_priors[branch],
+                        repair_history,
                     )
                 )
             if not generated:
@@ -917,14 +909,13 @@ class CARSParentAnchored(CATGapRepairSearch):
                 else max(nodes.values(), key=self._final_rank)
             )
             validations: list[LayeredVerification] = []
-            for item, report, _, _, _ in generated:
+            for item, report, _, _, _, _ in generated:
                 validation = verify_with_independent_fallback(
-                    self.verification_client,
+                    None,
                     contract,
                     item,
                     report,
                 )
-                cost.add(validation.usage)
                 validations.append(validation)
             seed_text = (
                 f"{contract.id}:{item_id}:{iteration}:"
@@ -959,6 +950,10 @@ class CARSParentAnchored(CATGapRepairSearch):
                 evidence_by_id=evidence_by_id,
                 repeats=self.setwise_repeats,
                 tie_break_repeat=self.setwise_tie_break_repeat,
+                adaptive_repeat=self.setwise_adaptive_repeat,
+                min_winner_confidence=(
+                    self.setwise_min_winner_confidence
+                ),
                 seed=seed,
             )
             cost.add(consensus.usage)
@@ -986,6 +981,7 @@ class CARSParentAnchored(CATGapRepairSearch):
                 generation_usage,
                 action,
                 prior,
+                repair_history,
             ) in enumerate(generated):
                 candidate_id = f"child:{generated_index}"
                 rank_delta = (
@@ -1009,13 +1005,7 @@ class CARSParentAnchored(CATGapRepairSearch):
                     - parent.path_relative_reward
                 )
                 candidate_feedback = consensus.feedback[candidate_id]
-                direction_parts = [
-                    candidate_feedback.direction,
-                    validation.direction,
-                ]
-                direction = "；".join(
-                    value for value in direction_parts if value
-                )
+                direction = candidate_feedback.direction
                 critic = CriticScore(
                     score=edge_reward,
                     direction=direction or "保持当前质量并探索有效改进。",
@@ -1041,6 +1031,8 @@ class CARSParentAnchored(CATGapRepairSearch):
                     relative_group_size=group_size,
                     comparison_anchor_id=anchor.node_id,
                     validation=validation,
+                    setwise_repeats_used=consensus.repeats,
+                    repair_history=repair_history,
                 )
                 nodes[next_id] = child
                 parent.children.append(next_id)
@@ -1110,6 +1102,8 @@ class CARSParentAnchored(CATGapRepairSearch):
                     if node.validation is None
                     else node.validation.to_dict()
                 ),
+                "setwise_repeats_used": node.setwise_repeats_used,
+                "repair_history": node.repair_history,
                 "generation_cost": node.generation_cost.to_dict(),
                 "cumulative_tokens": node.cumulative_tokens,
             }
@@ -1126,6 +1120,102 @@ class CARSParentAnchored(CATGapRepairSearch):
                 f"_relative_{best.path_relative_reward:.3f}"
             ),
         )
+
+    def _repair_before_admission(
+        self,
+        contract: GapContract,
+        item: CandidateItem,
+        report: VerificationReport,
+        cost: UsageCost,
+        generation_usage: UsageCost,
+        *,
+        direction: str,
+        branch: int,
+    ) -> tuple[CandidateItem, VerificationReport, list[dict[str, Any]]]:
+        """Repair deterministic failures immediately, before tree admission."""
+
+        import json
+
+        history: list[dict[str, Any]] = []
+        for repair_round in range(self.max_immediate_patch_rounds):
+            requests = diagnose(report)
+            if not requests:
+                break
+            patch = merge_patch_requests(requests)
+            messages = cat_patch_messages(
+                contract,
+                item,
+                report.to_dict(),
+                patch,
+                direction,
+                branch,
+            )
+            repaired: CandidateItem | None = None
+            before_fingerprint = candidate_fingerprint(item)
+            before_failures = [
+                finding.code
+                for finding in report.findings
+                if finding.status.value == "fail"
+            ]
+            for schema_attempt in range(2):
+                response = self.client.complete_json(messages)
+                cost.add(response.usage)
+                generation_usage.add(response.usage)
+                try:
+                    repaired = apply_candidate_patch(
+                        item, response.payload, patch
+                    )
+                    break
+                except ValueError:
+                    if schema_attempt == 1:
+                        raise
+                    messages = [
+                        *messages,
+                        {
+                            "role": "assistant",
+                            "content": json.dumps(
+                                response.payload,
+                                ensure_ascii=False,
+                                separators=(",", ":"),
+                            )[:2000],
+                        },
+                        {
+                            "role": "user",
+                            "content": (
+                                "上一个响应违反 Patch Schema。重新只输出 "
+                                '{"changes":{...}}；键只能来自 allowed_fields。'
+                            ),
+                        },
+                    ]
+            assert repaired is not None
+            item = repaired
+            report = verify_candidate(item, contract)
+            after_fingerprint = candidate_fingerprint(item)
+            history.append(
+                {
+                    "round": repair_round + 1,
+                    "target_codes": list(patch.target_codes),
+                    "before_failures": before_failures,
+                    "after_failures": [
+                        finding.code
+                        for finding in report.findings
+                        if finding.status.value == "fail"
+                    ],
+                    "changed": after_fingerprint != before_fingerprint,
+                }
+            )
+            if has_explicit_failures(report):
+                remaining = ", ".join(
+                    history[-1]["after_failures"]
+                )
+                direction = (
+                    direction
+                    + "；上一轮局部修复后仍存在确定性失败："
+                    + remaining
+                    + "。必须根据最新验证证据实际更改相关字段，"
+                    "不得原样返回。"
+                )
+        return item, report, history
 
     def _relative_utility(self, candidate: SearchNode) -> float:
         return (

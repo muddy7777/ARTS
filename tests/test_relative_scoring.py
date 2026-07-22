@@ -153,3 +153,94 @@ def test_consensus_randomizes_ids_and_returns_candidate_feedback() -> None:
     )
     assert set(consensus.feedback) == {"anchor", "child"}
     assert consensus.usage.calls == 2
+
+
+class AdaptiveConsensusClient:
+    model = "adaptive-consensus-test"
+
+    def __init__(self, winners: list[str], confidences: list[float]):
+        self.winners = winners
+        self.confidences = confidences
+        self.calls = 0
+
+    def complete_json(self, messages):
+        import json
+
+        from cat_gap.llm import LLMResponse
+        from cat_gap.models import UsageCost
+
+        rows = json.loads(
+            messages[-1]["content"]
+            .split("<candidate_set_json>", 1)[1]
+            .split("</candidate_set_json>", 1)[0]
+        )
+        desired_answer = self.winners[self.calls]
+        confidence = self.confidences[self.calls]
+        self.calls += 1
+        ordered = sorted(
+            rows,
+            key=lambda row: row["answer"] != desired_answer,
+        )
+        return LLMResponse(
+            payload={
+                "ranking": [row["candidate_id"] for row in ordered],
+                "evaluations": {
+                    row["candidate_id"]: {
+                        "defects": [],
+                        "direction": "test",
+                        "confidence": confidence,
+                    }
+                    for row in rows
+                },
+            },
+            model=self.model,
+            usage=UsageCost(calls=1),
+        )
+
+
+def test_adaptive_consensus_accepts_one_high_confidence_ranking() -> None:
+    contract = load_contract(CONTRACT_PATH, SCHEMA)
+    client = AdaptiveConsensusClient(["B"], [0.9])
+    consensus = score_setwise_consensus(
+        client,
+        contract,
+        [("valid", candidate(0)), ("broken", candidate(1))],
+        repeats=2,
+        adaptive_repeat=True,
+        min_winner_confidence=0.8,
+    )
+    assert client.calls == 1
+    assert consensus.repeats == 1
+
+
+def test_adaptive_consensus_repeats_low_confidence_ranking() -> None:
+    contract = load_contract(CONTRACT_PATH, SCHEMA)
+    client = AdaptiveConsensusClient(["B", "B"], [0.3, 0.9])
+    consensus = score_setwise_consensus(
+        client,
+        contract,
+        [("valid", candidate(0)), ("broken", candidate(1))],
+        repeats=2,
+        adaptive_repeat=True,
+        min_winner_confidence=0.8,
+    )
+    assert client.calls == 2
+    assert consensus.repeats == 2
+
+
+def test_adaptive_consensus_uses_tiebreak_only_for_winner_disagreement() -> None:
+    contract = load_contract(CONTRACT_PATH, SCHEMA)
+    client = AdaptiveConsensusClient(
+        ["B", "C", "B"], [0.3, 0.9, 0.9]
+    )
+    consensus = score_setwise_consensus(
+        client,
+        contract,
+        [("valid", candidate(0)), ("broken", candidate(1))],
+        repeats=2,
+        adaptive_repeat=True,
+        min_winner_confidence=0.8,
+        tie_break_repeat=True,
+    )
+    assert client.calls == 3
+    assert consensus.repeats == 3

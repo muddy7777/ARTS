@@ -188,7 +188,7 @@ def _run_development(
     generation_config = _public_model_config(config["generation"])
     generation_config_hash = _dictionary_hash(generation_config)
     execution_config = {
-        "runner_protocol_version": 6,
+        "runner_protocol_version": 8,
         "method": method_name,
         "method_config": config.get(method_name, {}),
         "generation_config": generation_config,
@@ -442,8 +442,17 @@ def _make_runner(
             setwise_tie_break_repeat=bool(
                 section.get("setwise_tie_break_repeat", True)
             ),
+            setwise_adaptive_repeat=bool(
+                section.get("setwise_adaptive_repeat", False)
+            ),
+            setwise_min_winner_confidence=float(
+                section.get("setwise_min_winner_confidence", 0.8)
+            ),
             min_consensus_agreement=float(
                 section.get("min_consensus_agreement", 2 / 3)
+            ),
+            max_immediate_patch_rounds=int(
+                section.get("max_immediate_patch_rounds", 2)
             ),
         )
     if method_name == "cars_incumbent_anchored":
@@ -484,8 +493,17 @@ def _make_runner(
             setwise_tie_break_repeat=bool(
                 section.get("setwise_tie_break_repeat", True)
             ),
+            setwise_adaptive_repeat=bool(
+                section.get("setwise_adaptive_repeat", False)
+            ),
+            setwise_min_winner_confidence=float(
+                section.get("setwise_min_winner_confidence", 0.8)
+            ),
             min_consensus_agreement=float(
                 section.get("min_consensus_agreement", 2 / 3)
+            ),
+            max_immediate_patch_rounds=int(
+                section.get("max_immediate_patch_rounds", 2)
             ),
         )
     raise ValueError(f"Unknown method: {method_name}")

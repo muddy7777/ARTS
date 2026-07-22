@@ -138,6 +138,11 @@ def main() -> None:
     parser.add_argument("--config", required=True)
     parser.add_argument("--candidate-method", default="cars_incumbent_anchored")
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument(
+        "--baseline-output-root",
+        default="",
+        help="Optional frozen output directory from which EQPR results are read.",
+    )
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
 
@@ -151,6 +156,11 @@ def main() -> None:
         for row in read_jsonl(resolve(config["experiment"]["gold_path"]))
     }
     output_root = resolve(config["outputs"]["directory"]) / "pairwise_winrate"
+    baseline_output_root = (
+        resolve(args.baseline_output_root)
+        if args.baseline_output_root
+        else resolve(config["outputs"]["directory"])
+    )
     client = OpenAICompatibleJSONClient(config["scoring"])
 
     def run_one(contract_id: str) -> dict[str, Any]:
@@ -159,7 +169,7 @@ def main() -> None:
             return read_json(path)
         eqpr = CandidateItem.from_dict(
             read_json(
-                resolve(config["outputs"]["directory"])
+                baseline_output_root
                 / "eqpr"
                 / contract_id
                 / "result.json"

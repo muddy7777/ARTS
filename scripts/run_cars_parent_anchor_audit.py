@@ -70,6 +70,11 @@ def main() -> None:
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument(
+        "--baseline-output-root",
+        default="",
+        help="Optional frozen output directory from which EQPR results are read.",
+    )
+    parser.add_argument(
         "--candidate-method",
         choices=("cars_parent_anchored", "cars_incumbent_anchored"),
         default="cars_parent_anchored",
@@ -89,6 +94,11 @@ def main() -> None:
         for row in read_jsonl(resolve(config["experiment"]["gold_path"]))
     }
     output_root = resolve(config["outputs"]["directory"])
+    baseline_output_root = (
+        resolve(args.baseline_output_root)
+        if args.baseline_output_root
+        else output_root
+    )
     audit_root = output_root / "independent_single_audit"
     client = OpenAICompatibleJSONClient(config["scoring"])
     rows: list[dict[str, Any]] = []
@@ -101,9 +111,8 @@ def main() -> None:
         audit_path = audit_root / method / f"{contract.id}.json"
         if args.resume and audit_path.exists():
             return (contract.id, method), read_json(audit_path)
-        result = read_json(
-            output_root / method / contract.id / "result.json"
-        )
+        method_root = baseline_output_root if method == "eqpr" else output_root
+        result = read_json(method_root / method / contract.id / "result.json")
         item = CandidateItem.from_dict(result["item"])
         independent = audit_one(
             client,

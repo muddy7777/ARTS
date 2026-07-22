@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.org/cat-gap/contract.schema.v1.json",
+  "title": "CAT Gap Requirement Contract v1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "version",
+    "target_population",
+    "domain",
+    "item_format",
+    "content_constraints",
+    "cognitive_level",
+    "answer_contract",
+    "rationale_contract",
+    "distractor_contract",
+    "context_constraints",
+    "novelty_constraints",
+    "acceptance_policy",
+    "budget",
+    "requirements"
+  ],
+  "properties": {
+    "id": {"type": "string", "minLength": 1},
+    "version": {"const": "1.0"},
+    "target_population": {"type": "string", "minLength": 1},
+    "domain": {"type": "string", "minLength": 1},
+    "item_format": {"enum": ["mcq-4", "symbolic-fill"]},
+    "content_constraints": {
+      "type": "object",
+      "required": ["target_knowledge", "allowed_knowledge", "forbidden_knowledge"],
+      "properties": {
+        "target_knowledge": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+        "allowed_knowledge": {"type": "array", "items": {"type": "string"}},
+        "forbidden_knowledge": {"type": "array", "items": {"type": "string"}}
+      },
+      "additionalProperties": true
+    },
+    "cognitive_level": {"type": "string", "minLength": 1},
+    "answer_contract": {
+      "type": "object",
+      "required": ["type", "unique"],
+      "properties": {
+        "type": {"enum": ["option-label", "number", "expression"]},
+        "unique": {"type": "boolean"},
+        "precision": {"type": ["integer", "null"], "minimum": 0}
+      },
+      "additionalProperties": true
+    },
+    "rationale_contract": {"type": "object"},
+    "distractor_contract": {"type": "object"},
+    "context_constraints": {"type": "object"},
+    "novelty_constraints": {"type": "object"},
+    "acceptance_policy": {
+      "type": "object",
+      "required": ["required_hard_requirement_ids"],
+      "properties": {
+        "required_hard_requirement_ids": {
+          "type": "array",
+          "items": {"type": "string"},
+          "uniqueItems": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_total_tokens", "max_calls"],
+      "properties": {
+        "max_total_tokens": {"type": "integer", "minimum": 1},
+        "max_calls": {"type": "integer", "minimum": 1},
+        "max_latency_ms": {"type": ["integer", "null"], "minimum": 1}
+      }
+    },
+    "requirements": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "description", "evidence_level"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "description": {"type": "string", "minLength": 1},
+          "evidence_level": {
+            "enum": [
+              "hard-verifiable",
+              "soft-observable",
+              "predicted-psychometric",
+              "requires-pretest"
+            ]
+          },
+          "target": {}
+        }
+      }
+    },
+    "cat_extension": {"type": "object"},
+    "natural_language_notes": {"type": "string"}
+  }
+}
+

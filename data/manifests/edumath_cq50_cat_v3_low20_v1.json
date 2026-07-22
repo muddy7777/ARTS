@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "selection": {
+    "source_method": "cat_gap_repair_search",
+    "source_protocol": "evidence_complete_patch_v3",
+    "score_field": "external_eqpr_critic",
+    "rule": "score <= threshold",
+    "threshold": 6.0,
+    "count": 20
+  },
+  "source_files": {
+    "scores": "outputs/edumath_cq50_cat_v3/eqpr_critic_scores/all_scores.jsonl",
+    "scores_sha256": "e4daae7a09c8d02d493399dbf9fcbb2f34a9e1323cfda18f0f715d134d8e18d1",
+    "contracts": "data/pilot/edumath_cq50_contracts.jsonl",
+    "contracts_sha256": "36dfb4b72d2d56af8f63f81a39b8e46c62ebb88e5f006de6c544ac2940046028",
+    "gold": "data/pilot/edumath_cq50_gold.jsonl",
+    "gold_sha256": "68a5386c48f3b436e07d31955a475bbfa65c3caaaedf5a047461638fee5bef87"
+  },
+  "selected": [
+    {
+      "contract_id": "edumath-cq-5aad7e62-e4a5-11eb-b897-d46a6a0f329c",
+      "v3_score": 2.0
+    },
+    {
+      "contract_id": "edumath-cq-15ebd732-e6a8-11eb-a346-40f2e9c851ac",
+      "v3_score": 4.0
+    },
+    {
+      "contract_id": "edumath-cq-1142f940-e6a8-11eb-a346-40f2e9c851ac",
+      "v3_score": 5.0
+    },
+    {
+      "contract_id": "edumath-cq-13a83038-047b-11ec-829b-797d5eb43535",
+      "v3_score": 5.0
+    },
+    {
+      "contract_id": "edumath-cq-14f8eb08-047b-11ec-829b-797d5eb43535",
+      "v3_score": 5.0
+    },
+    {
+      "contract_id": "edumath-cq-1a5180c4-047b-11ec-829b-797d5eb43535",
+      "v3_score": 5.0
+    },
+    {
+      "contract_id": "edumath-cq-1a6be176-047b-11ec-829b-797d5eb43535",
+      "v3_score": 5.0
+    },
+    {
+      "contract_id": "edumath-cq-1acb5db8-047b-11ec-829b-797d5eb43535",
+      "v3_score": 5.0
+    },
+    {
+      "contract_id": "edumath-cq-5fc4afe4-e6a5-11eb-a346-40f2e9c851ac",
+      "v3_score": 5.0
+    },
+    {
+      "contract_id": "edumath-cq-1a362004-047b-11ec-829b-797d5eb43535",
+      "v3_score": 6.0
+    },
+    {
+      "contract_id": "edumath-cq-1a6668cc-047b-11ec-829b-797d5eb43535",
+      "v3_score": 6.0
+    },
+    {
+      "contract_id": "edumath-cq-1a7256b4-047b-11ec-829b-797d5eb43535",
+      "v3_score": 6.0
+    },
+    {
+      "contract_id": "edumath-cq-1de14210-047b-11ec-829b-797d5eb43535",
+      "v3_score": 6.0
+    },
+    {
+      "contract_id": "edumath-cq-1ed49fdc-047b-11ec-829b-797d5eb43535",
+      "v3_score": 6.0
+    },
+    {
+      "contract_id": "edumath-cq-1ee8096e-047b-11ec-829b-797d5eb43535",
+      "v3_score": 6.0
+    },
+    {
+      "contract_id": "edumath-cq-59125414-047b-11ec-829b-797d5eb43535",
+      "v3_score": 6.0
+    },
+    {
+      "contract_id": "edumath-cq-591d6e80-047b-11ec-829b-797d5eb43535",
+      "v3_score": 6.0
+    },
+    {
+      "contract_id": "edumath-cq-5ed5697c-047b-11ec-829b-797d5eb43535",
+      "v3_score": 6.0
+    },
+    {
+      "contract_id": "edumath-cq-610d07ee-e4b9-11eb-a049-d46a6a0f329c",
+      "v3_score": 6.0
+    },
+    {
+      "contract_id": "edumath-cq-6306a312-047b-11ec-829b-797d5eb43535",
+      "v3_score": 6.0
+    }
+  ]
+}

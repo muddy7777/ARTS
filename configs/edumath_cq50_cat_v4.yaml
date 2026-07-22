@@ -1,0 +1,71 @@
+experiment:
+  name: edumath_cq50_cat_v4_development
+  purpose: shared-eqpr-search-controlled-comparison
+  seed: 42
+  parallel_workers: 4
+  dataset_split: test
+  sample_manifest: data/manifests/edumath_cq50_v1.json
+  contracts_path: data/pilot/edumath_cq50_contracts.jsonl
+  gold_path: data/pilot/edumath_cq50_gold.jsonl
+
+contract:
+  schema_path: configs/contract.schema.v1.json
+
+generation:
+  provider: openai_compatible
+  env_file: .env
+  base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+  api_key_env: aliyun_api_key
+  model: qwen3.5-122b-a10b
+  temperature: 0.2
+  max_tokens: 6000
+  timeout_seconds: 180
+  usage_ledger_path: outputs/edumath_cq50_cat_v4/api_usage.jsonl
+  extra_body:
+    enable_thinking: false
+
+methods:
+  - cat_gap_repair_search
+
+structured_self_refine:
+  max_rounds: 2
+
+best_of_n:
+  n: 3
+
+eqpr:
+  protocol: development
+  iterations: 2
+  depth_limit: 2
+  expand_width: 2
+  exploration_weight: 2.5
+
+cat_gap_repair_search:
+  protocol: critic_verification_fusion_v5
+  iterations: 2
+  depth_limit: 2
+  branch_width: 2
+  exploration_weight: 2.5
+  cost_penalty: 0.0001
+  deterministic_failure_penalty: 4.0
+  score_threshold: 8.0
+  min_utility_gain: 0.1
+  no_gain_patience: 2
+  enforce_contract_call_budget: false
+  max_total_tokens_override: 18000
+
+scoring:
+  protocol: eqpr_critic
+  env_file: .env
+  base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+  api_key_env: aliyun_api_key
+  model: qwen3.7-plus-2026-05-26
+  temperature: 0.0
+  max_tokens: 800
+  timeout_seconds: 120
+  usage_ledger_path: outputs/edumath_cq50_cat_v4/api_usage.jsonl
+  extra_body:
+    enable_thinking: false
+
+outputs:
+  directory: outputs/edumath_cq50_cat_v4

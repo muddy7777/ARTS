@@ -1,0 +1,87 @@
+{
+  "id": "pilot-arithmetic-001",
+  "version": "1.0",
+  "target_population": "中国大陆八年级学生",
+  "domain": "K-12 mathematics",
+  "item_format": "mcq-4",
+  "content_constraints": {
+    "target_knowledge": ["一元一次方程"],
+    "allowed_knowledge": ["整数四则运算"],
+    "forbidden_knowledge": ["二次方程"]
+  },
+  "cognitive_level": "应用",
+  "answer_contract": {
+    "type": "option-label",
+    "unique": true,
+    "precision": null
+  },
+  "rationale_contract": {
+    "required": true,
+    "must_support_answer": true
+  },
+  "distractor_contract": {
+    "count": 3,
+    "distinct": true
+  },
+  "context_constraints": {
+    "language": "zh-CN",
+    "avoid_sensitive_context": true
+  },
+  "novelty_constraints": {
+    "max_similarity": 0.85
+  },
+  "acceptance_policy": {
+    "required_hard_requirement_ids": [
+      "schema",
+      "unique_answer",
+      "answer_consistency"
+    ]
+  },
+  "budget": {
+    "max_total_tokens": 6000,
+    "max_calls": 4,
+    "max_latency_ms": 120000
+  },
+  "requirements": [
+    {
+      "id": "schema",
+      "description": "题目具有四个选项、答案和解析",
+      "evidence_level": "hard-verifiable"
+    },
+    {
+      "id": "unique_answer",
+      "description": "只有一个正确选项",
+      "evidence_level": "hard-verifiable"
+    },
+    {
+      "id": "answer_consistency",
+      "description": "声明答案与形式表示求解结果一致",
+      "evidence_level": "hard-verifiable"
+    },
+    {
+      "id": "target_knowledge",
+      "description": "解题确实需要一元一次方程",
+      "evidence_level": "soft-observable",
+      "target": ["一元一次方程"]
+    },
+    {
+      "id": "difficulty",
+      "description": "预测难度为中等",
+      "evidence_level": "predicted-psychometric",
+      "target": "medium"
+    },
+    {
+      "id": "true_irt_difficulty",
+      "description": "真实 IRT 难度位于目标区间",
+      "evidence_level": "requires-pretest",
+      "target": [-0.5, 0.5]
+    }
+  ],
+  "cat_extension": {
+    "paradigm": "IRT-CAT",
+    "target_difficulty_band": "medium",
+    "requires_pretest": true
+  },
+  "natural_language_notes": "主实验使用冻结契约；真实难度不在本章作硬保证。"
+}
+

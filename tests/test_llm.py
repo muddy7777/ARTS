@@ -72,3 +72,54 @@ def test_json_recovery_reissues_original_request_without_malformed_content(
     recovery_prompt = calls[1][0][-1]["content"]
     assert "FORMAT_RECOVERY" in recovery_prompt
     assert '"partial":' not in recovery_prompt
+
+
+def test_transient_request_retry_is_bounded_and_counted(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("retry_test_key", "secret")
+    client = OpenAICompatibleJSONClient(
+        {
+            "api_key_env": "retry_test_key",
+            "model": "mock-model",
+            "max_request_retries": 1,
+            "request_retry_backoff_seconds": 0,
+        }
+    )
+    attempts = 0
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return json.dumps(
+                {
+                    "choices": [
+                        {"message": {"content": '{"ok": true}'}}
+                    ],
+                    "model": "mock-model",
+                    "usage": {
+                        "prompt_tokens": 3,
+                        "completion_tokens": 2,
+                    },
+                }
+            ).encode()
+
+    def fake_urlopen(_request, timeout):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise TimeoutError("transient")
+        return FakeResponse()
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    response = client.complete_json(
+        [{"role": "user", "content": "test"}]
+    )
+    assert response.payload == {"ok": True}
+    assert response.usage.calls == 2
+    assert response.usage.total_tokens == 5

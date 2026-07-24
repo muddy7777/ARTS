@@ -188,12 +188,15 @@ def _run_development(
     generation_config = _public_model_config(config["generation"])
     generation_config_hash = _dictionary_hash(generation_config)
     execution_config = {
-        "runner_protocol_version": 8,
+        "runner_protocol_version": 9,
         "method": method_name,
         "method_config": config.get(method_name, {}),
         "generation_config": generation_config,
         "verification_config": _public_model_config(
             config.get("verification", {})
+        ),
+        "search_scoring_config": _public_model_config(
+            config.get("search_scoring", {})
         ),
     }
     execution_config_hash = _dictionary_hash(execution_config)
@@ -337,6 +340,8 @@ def _public_model_config(config: dict[str, Any]) -> dict[str, Any]:
         "max_json_retries",
         "repair_max_tokens",
         "timeout_seconds",
+        "max_request_retries",
+        "request_retry_backoff_seconds",
         "extra_body",
     }
     return {key: config[key] for key in sorted(allowed) if key in config}
@@ -359,6 +364,13 @@ def _make_runner(
             _model_config(config["verification"], root)
         )
         if isinstance(config.get("verification"), dict)
+        else None
+    )
+    setwise_client = (
+        OpenAICompatibleJSONClient(
+            _model_config(config["search_scoring"], root)
+        )
+        if isinstance(config.get("search_scoring"), dict)
         else None
     )
     if method_name == "direct":
@@ -408,6 +420,7 @@ def _make_runner(
         section = config["cars_parent_anchored"]
         return CARSParentAnchored(
             client,
+            setwise_client=setwise_client,
             iterations=int(section.get("iterations", 2)),
             depth_limit=int(section["depth_limit"]),
             branch_width=int(section["branch_width"]),
@@ -448,17 +461,63 @@ def _make_runner(
             setwise_min_winner_confidence=float(
                 section.get("setwise_min_winner_confidence", 0.8)
             ),
+            setwise_repeat_on_material_risk=bool(
+                section.get("setwise_repeat_on_material_risk", False)
+            ),
             min_consensus_agreement=float(
                 section.get("min_consensus_agreement", 2 / 3)
             ),
             max_immediate_patch_rounds=int(
                 section.get("max_immediate_patch_rounds", 2)
             ),
+            max_root_generation_attempts=int(
+                section.get("max_root_generation_attempts", 1)
+            ),
+            progressive_widening=bool(
+                section.get("progressive_widening", False)
+            ),
+            progressive_widening_k=float(
+                section.get("progressive_widening_k", 1.0)
+            ),
+            progressive_widening_alpha=float(
+                section.get("progressive_widening_alpha", 0.5)
+            ),
+            max_children_per_node=int(
+                section.get("max_children_per_node", section["branch_width"])
+            ),
+            max_duplicate_attempts=int(
+                section.get("max_duplicate_attempts", 2)
+            ),
+            max_critical_duplicate_attempts=int(
+                section.get("max_critical_duplicate_attempts", 0)
+            ),
+            material_risk_penalty=float(
+                section.get("material_risk_penalty", 0.0)
+            ),
+            unmet_target_penalty=float(
+                section.get("unmet_target_penalty", 0.0)
+            ),
+            critical_risk_penalty=float(
+                section.get("critical_risk_penalty", 0.0)
+            ),
+            final_setwise_candidates=int(
+                section.get("final_setwise_candidates", 1)
+            ),
+            final_setwise_repeats=int(
+                section.get("final_setwise_repeats", 2)
+            ),
+            final_setwise_adaptive_repeat=bool(
+                section.get("final_setwise_adaptive_repeat", False)
+            ),
+            max_risk_resolution_iterations=int(
+                section.get("max_risk_resolution_iterations", 0)
+            ),
         )
     if method_name == "cars_incumbent_anchored":
         section = config["cars_incumbent_anchored"]
         return CARSIncumbentAnchored(
             client,
+            setwise_client=setwise_client,
             iterations=int(section.get("iterations", 2)),
             depth_limit=int(section["depth_limit"]),
             branch_width=int(section["branch_width"]),
@@ -499,11 +558,56 @@ def _make_runner(
             setwise_min_winner_confidence=float(
                 section.get("setwise_min_winner_confidence", 0.8)
             ),
+            setwise_repeat_on_material_risk=bool(
+                section.get("setwise_repeat_on_material_risk", False)
+            ),
             min_consensus_agreement=float(
                 section.get("min_consensus_agreement", 2 / 3)
             ),
             max_immediate_patch_rounds=int(
                 section.get("max_immediate_patch_rounds", 2)
+            ),
+            max_root_generation_attempts=int(
+                section.get("max_root_generation_attempts", 1)
+            ),
+            progressive_widening=bool(
+                section.get("progressive_widening", False)
+            ),
+            progressive_widening_k=float(
+                section.get("progressive_widening_k", 1.0)
+            ),
+            progressive_widening_alpha=float(
+                section.get("progressive_widening_alpha", 0.5)
+            ),
+            max_children_per_node=int(
+                section.get("max_children_per_node", section["branch_width"])
+            ),
+            max_duplicate_attempts=int(
+                section.get("max_duplicate_attempts", 2)
+            ),
+            max_critical_duplicate_attempts=int(
+                section.get("max_critical_duplicate_attempts", 0)
+            ),
+            material_risk_penalty=float(
+                section.get("material_risk_penalty", 0.0)
+            ),
+            unmet_target_penalty=float(
+                section.get("unmet_target_penalty", 0.0)
+            ),
+            critical_risk_penalty=float(
+                section.get("critical_risk_penalty", 0.0)
+            ),
+            final_setwise_candidates=int(
+                section.get("final_setwise_candidates", 1)
+            ),
+            final_setwise_repeats=int(
+                section.get("final_setwise_repeats", 2)
+            ),
+            final_setwise_adaptive_repeat=bool(
+                section.get("final_setwise_adaptive_repeat", False)
+            ),
+            max_risk_resolution_iterations=int(
+                section.get("max_risk_resolution_iterations", 0)
             ),
         )
     raise ValueError(f"Unknown method: {method_name}")

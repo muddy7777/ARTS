@@ -51,6 +51,86 @@ def test_setwise_ranking_requires_exact_candidate_ids() -> None:
         )
 
 
+def test_setwise_semantic_retry_recovers_invalid_id_set() -> None:
+    contract = load_contract(CONTRACT_PATH, SCHEMA)
+    ranking = score_setwise(
+        SequenceJSONClient(
+            [
+                {"ranking": ["C1", "UNKNOWN"]},
+                {"ranking": ["C2", "C1"]},
+            ]
+        ),
+        contract,
+        [("C1", candidate(0)), ("C2", candidate(1))],
+        semantic_retries=1,
+    )
+    assert ranking.ranking == ("C2", "C1")
+    assert ranking.usage.calls == 2
+
+
+def test_setwise_exposes_missing_target_knowledge_as_objective_risk() -> None:
+    contract = load_contract(CONTRACT_PATH, SCHEMA)
+    ranking = score_setwise(
+        SequenceJSONClient(
+            [
+                {
+                    "ranking": ["C1", "C2"],
+                    "evaluations": {
+                        "C1": {
+                            "confidence": 0.95,
+                            "target_coverage": {},
+                            "unmet_targets": [],
+                        },
+                        "C2": {
+                            "confidence": 0.95,
+                            "target_coverage": {},
+                            "unmet_targets": [],
+                        },
+                    },
+                }
+            ]
+        ),
+        contract,
+        [("C1", candidate(0)), ("C2", candidate(1))],
+    )
+    feedback = ranking.feedback["C1"]
+    assert feedback.unmet_targets
+    assert "objective_alignment" in feedback.risk_flags
+    assert feedback.recommended_action == "objective_alignment"
+
+
+def test_setwise_promotes_failed_unit_check_to_critical_risk() -> None:
+    contract = load_contract(CONTRACT_PATH, SCHEMA)
+    targets = contract.content_constraints["target_knowledge"]
+    coverage = {target: "used in solution" for target in targets}
+    ranking = score_setwise(
+        SequenceJSONClient(
+            [
+                {
+                    "ranking": ["C1", "C2"],
+                    "evaluations": {
+                        candidate_id: {
+                            "confidence": 0.95,
+                            "target_coverage": coverage,
+                            "unmet_targets": [],
+                            "unit_consistent": candidate_id == "C2",
+                            "unit_evidence": "independent scale check",
+                        }
+                        for candidate_id in ("C1", "C2")
+                    },
+                }
+            ]
+        ),
+        contract,
+        [("C1", candidate(0)), ("C2", candidate(1))],
+    )
+    feedback = ranking.feedback["C1"]
+    assert feedback.unit_consistent is False
+    assert "context_units" in feedback.risk_flags
+    assert "mathematical_correctness" in feedback.risk_flags
+    assert feedback.recommended_action == "context_units"
+
+
 def test_deterministic_failure_can_override_relative_preference() -> None:
     contract = load_contract(CONTRACT_PATH, SCHEMA)
     candidates = [("BROKEN", candidate(1)), ("VALID", candidate(0))]
@@ -158,9 +238,15 @@ def test_consensus_randomizes_ids_and_returns_candidate_feedback() -> None:
 class AdaptiveConsensusClient:
     model = "adaptive-consensus-test"
 
-    def __init__(self, winners: list[str], confidences: list[float]):
+    def __init__(
+        self,
+        winners: list[str],
+        confidences: list[float],
+        risk_flags=None,
+    ):
         self.winners = winners
         self.confidences = confidences
+        self.risk_flags = risk_flags or [[] for _ in winners]
         self.calls = 0
 
     def complete_json(self, messages):
@@ -189,6 +275,8 @@ class AdaptiveConsensusClient:
                         "defects": [],
                         "direction": "test",
                         "confidence": confidence,
+                        "risk_flags": self.risk_flags[self.calls - 1],
+                        "recommended_action": "holistic",
                     }
                     for row in rows
                 },
@@ -223,6 +311,25 @@ def test_adaptive_consensus_repeats_low_confidence_ranking() -> None:
         repeats=2,
         adaptive_repeat=True,
         min_winner_confidence=0.8,
+    )
+    assert client.calls == 2
+    assert consensus.repeats == 2
+
+
+def test_adaptive_consensus_repeats_materially_risky_winner() -> None:
+    contract = load_contract(CONTRACT_PATH, SCHEMA)
+    client = AdaptiveConsensusClient(
+        ["B", "B"],
+        [0.95, 0.95],
+        [["objective_alignment"], []],
+    )
+    consensus = score_setwise_consensus(
+        client,
+        contract,
+        [("valid", candidate(0)), ("broken", candidate(1))],
+        repeats=2,
+        adaptive_repeat=True,
+        repeat_on_material_risk=True,
     )
     assert client.calls == 2
     assert consensus.repeats == 2

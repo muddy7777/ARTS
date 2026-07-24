@@ -231,6 +231,34 @@ def test_parent_anchored_cars_uses_one_setwise_call_for_siblings() -> None:
     )
 
 
+def test_cars_can_use_a_separate_setwise_value_client() -> None:
+    contract = load_contract(CONTRACT_PATH, SCHEMA)
+    generation_client = SequenceJSONClient(
+        [
+            candidate(),
+            {"score": 6, "direction": "improve"},
+            reflected_candidate(),
+        ]
+    )
+    value_client = AdaptiveSetwiseClient(
+        [],
+        lambda row: 0 if "重新反思" in row["rationale"] else 1,
+    )
+    result = CARSParentAnchored(
+        generation_client,
+        setwise_client=value_client,
+        iterations=1,
+        depth_limit=1,
+        branch_width=1,
+        setwise_repeats=1,
+        max_risk_resolution_iterations=3,
+        enforce_contract_call_budget=False,
+    ).run(contract, "cars-dual-model")
+    assert result.item.rationale.startswith("重新反思")
+    assert result.cost.calls == 4
+    assert result.termination_reason.startswith("critical_risk_resolved")
+
+
 def test_cars_repairs_failed_child_before_tree_admission() -> None:
     contract = load_contract(CONTRACT_PATH, SCHEMA)
     broken = failing_candidate()
@@ -322,6 +350,90 @@ def test_cars_retries_no_progress_patch_with_failure_feedback() -> None:
     assert result.trace[0]["repair_history"][1]["after_failures"] == []
 
 
+def test_cars_rejects_invalid_patch_without_aborting_search() -> None:
+    contract = load_contract(CONTRACT_PATH, SCHEMA)
+    result = CARSParentAnchored(
+        SequenceJSONClient(
+            [
+                failing_candidate(),
+                {"changes": {"stem": "越权修改"}},
+                {"changes": {"stem": "再次越权修改"}},
+            ]
+        ),
+        iterations=0,
+        enforce_contract_call_budget=False,
+    ).run(contract, "cars-invalid-patch")
+    assert result.termination_reason == "unrepaired_root_failure"
+    assert result.trace[0]["repair_history"][0]["schema_error"]
+    assert result.cost.calls == 3
+
+
+def test_cars_can_regenerate_a_root_after_invalid_local_patch() -> None:
+    contract = load_contract(CONTRACT_PATH, SCHEMA)
+    result = CARSParentAnchored(
+        SequenceJSONClient(
+            [
+                failing_candidate(),
+                {"changes": {"stem": "越权修改"}},
+                {"changes": {"stem": "再次越权修改"}},
+                candidate(),
+                {"score": 8, "direction": "root accepted"},
+            ]
+        ),
+        iterations=0,
+        max_root_generation_attempts=2,
+        enforce_contract_call_budget=False,
+    ).run(contract, "cars-regenerated-root")
+    assert result.termination_reason != "unrepaired_root_failure"
+    assert result.trace[0]["root_generation_attempts"] == 2
+    assert len(result.trace[0]["rejected_root_attempts"]) == 1
+    assert result.cost.calls == 5
+
+
+def test_cars_demotes_unreconciled_auxiliary_formal_evidence() -> None:
+    contract = load_contract(CONTRACT_PATH, SCHEMA)
+    payload = candidate()
+    payload["options"] = {
+        "A": "15/28",
+        "B": "15/56",
+        "C": "3/8",
+        "D": "5/14",
+    }
+    payload["answer"] = "A"
+    payload["rationale"] = "分类计算得到15/28，因此选择A。"
+    payload["formal_representation"] = {
+        "kind": "numeric_expression",
+        "expression": "30/28",
+        "symbols": {},
+        "tolerance": 1e-9,
+    }
+    unchanged_formal = {
+        "changes": {
+            "formal_representation": payload["formal_representation"]
+        }
+    }
+    result = CARSParentAnchored(
+        SequenceJSONClient(
+            [
+                payload,
+                unchanged_formal,
+                unchanged_formal,
+                {"score": 8, "direction": "root accepted"},
+            ]
+        ),
+        iterations=0,
+        enforce_contract_call_budget=False,
+    ).run(contract, "cars-formal-demotion")
+    assert not result.report.hard_failures
+    assert (
+        result.item.formal_representation.kind == "unsupported"
+    )
+    assert (
+        result.trace[0]["repair_history"][-1]["round"]
+        == "formal_evidence_demotion"
+    )
+
+
 def test_incumbent_anchor_prevents_nontransitive_grandchild_gain() -> None:
     contract = load_contract(CONTRACT_PATH, SCHEMA)
     variants = []
@@ -406,6 +518,37 @@ def test_cars_selector_skips_exhausted_depth_branch() -> None:
         depth_limit=2,
     )
     assert runner._select_relative(nodes) == [0, 2]
+
+
+def test_cars_critical_risk_outweighs_one_binary_setwise_win() -> None:
+    item = _item_from_response(candidate())
+    critic = CriticScore(
+        score=0.0,
+        direction="",
+        usage=UsageCost(),
+        model="test",
+    )
+    safe = SearchNode(
+        node_id=1,
+        item=item,
+        critic=critic,
+        generation_cost=UsageCost(),
+        path_relative_reward=0.0,
+    )
+    risky = SearchNode(
+        node_id=2,
+        item=item,
+        critic=critic,
+        generation_cost=UsageCost(),
+        path_relative_reward=5.0,
+        risk_flags=("mathematical_correctness",),
+    )
+    runner = CARSParentAnchored(
+        SequenceJSONClient([]),
+        cost_penalty=0.0,
+        critical_risk_penalty=6.0,
+    )
+    assert runner._relative_utility(safe) > runner._relative_utility(risky)
 
 
 def test_cat_uses_eqpr_reflection_when_there_are_no_explicit_failures() -> None:

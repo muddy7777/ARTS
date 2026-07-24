@@ -15,6 +15,7 @@ from .layered_verification import (
 )
 from .models import (
     CandidateItem,
+    FormalRepresentation,
     GapContract,
     UsageCost,
     VerificationReport,
@@ -171,6 +172,21 @@ class SearchNode:
     validation: LayeredVerification | None = None
     setwise_repeats_used: int | None = None
     repair_history: list[dict[str, Any]] = field(default_factory=list)
+    risk_flags: tuple[str, ...] = ()
+    unmet_targets: tuple[str, ...] = ()
+    unit_consistent: bool | None = None
+    unit_evidence: str = ""
+    recommended_action: str = "holistic"
+    used_actions: list[str] = field(default_factory=list)
+    expansion_attempts: int = 0
+    duplicate_attempts: int = 0
+    saturated: bool = False
+    final_selection_rank: int | None = None
+    final_selection_repeats: int | None = None
+    root_generation_attempts: int = 1
+    rejected_root_attempts: list[dict[str, Any]] = field(
+        default_factory=list
+    )
 
     @property
     def mean_value(self) -> float:
@@ -395,6 +411,7 @@ class CATGapRepairSearch:
         self,
         client: JSONClient,
         *,
+        setwise_client: JSONClient | None = None,
         iterations: int = 2,
         depth_limit: int = 2,
         branch_width: int = 2,
@@ -413,10 +430,26 @@ class CATGapRepairSearch:
         setwise_tie_break_repeat: bool = True,
         setwise_adaptive_repeat: bool = False,
         setwise_min_winner_confidence: float = 0.8,
+        setwise_repeat_on_material_risk: bool = False,
         min_consensus_agreement: float = 2 / 3,
         max_immediate_patch_rounds: int = 2,
+        max_root_generation_attempts: int = 1,
+        progressive_widening: bool = False,
+        progressive_widening_k: float = 1.0,
+        progressive_widening_alpha: float = 0.5,
+        max_children_per_node: int | None = None,
+        max_duplicate_attempts: int = 2,
+        max_critical_duplicate_attempts: int = 0,
+        material_risk_penalty: float = 0.0,
+        unmet_target_penalty: float = 0.0,
+        critical_risk_penalty: float = 0.0,
+        final_setwise_candidates: int = 1,
+        final_setwise_repeats: int = 2,
+        final_setwise_adaptive_repeat: bool = False,
+        max_risk_resolution_iterations: int = 0,
     ):
         self.client = client
+        self.setwise_client = setwise_client or client
         self.iterations = iterations
         self.depth_limit = depth_limit
         self.branch_width = branch_width
@@ -435,8 +468,37 @@ class CATGapRepairSearch:
         self.setwise_tie_break_repeat = setwise_tie_break_repeat
         self.setwise_adaptive_repeat = setwise_adaptive_repeat
         self.setwise_min_winner_confidence = setwise_min_winner_confidence
+        self.setwise_repeat_on_material_risk = (
+            setwise_repeat_on_material_risk
+        )
         self.min_consensus_agreement = min_consensus_agreement
         self.max_immediate_patch_rounds = max_immediate_patch_rounds
+        self.max_root_generation_attempts = max(
+            1, max_root_generation_attempts
+        )
+        self.progressive_widening = progressive_widening
+        self.progressive_widening_k = progressive_widening_k
+        self.progressive_widening_alpha = progressive_widening_alpha
+        self.max_children_per_node = (
+            max_children_per_node
+            if max_children_per_node is not None
+            else branch_width
+        )
+        self.max_duplicate_attempts = max_duplicate_attempts
+        self.max_critical_duplicate_attempts = (
+            max_critical_duplicate_attempts
+        )
+        self.material_risk_penalty = material_risk_penalty
+        self.unmet_target_penalty = unmet_target_penalty
+        self.critical_risk_penalty = critical_risk_penalty
+        self.final_setwise_candidates = final_setwise_candidates
+        self.final_setwise_repeats = final_setwise_repeats
+        self.final_setwise_adaptive_repeat = (
+            final_setwise_adaptive_repeat
+        )
+        self.max_risk_resolution_iterations = max(
+            0, max_risk_resolution_iterations
+        )
 
     def run(self, contract: GapContract, item_id: str) -> MethodResult:
         cost = UsageCost()
@@ -752,21 +814,34 @@ class CARSParentAnchored(CATGapRepairSearch):
 
     def run(self, contract: GapContract, item_id: str) -> MethodResult:
         cost = UsageCost()
-        root_item, initial_usage = generate_search_root(
-            self.client, contract, item_id, cost
-        )
-        root_report = verify_candidate(root_item, contract)
-        root_item, root_report, root_repair_history = (
-            self._repair_before_admission(
-                contract,
-                root_item,
-                root_report,
-                cost,
-                initial_usage,
-                direction="修复初始候选中的确定性验证失败。",
-                branch=0,
+        rejected_root_attempts: list[dict[str, Any]] = []
+        for root_attempt in range(self.max_root_generation_attempts):
+            root_item, initial_usage = generate_search_root(
+                self.client, contract, item_id, cost
             )
-        )
+            root_report = verify_candidate(root_item, contract)
+            root_item, root_report, root_repair_history = (
+                self._repair_before_admission(
+                    contract,
+                    root_item,
+                    root_report,
+                    cost,
+                    initial_usage,
+                    direction="修复初始候选中的确定性验证失败。",
+                    branch=root_attempt,
+                )
+            )
+            if not has_explicit_failures(root_report):
+                break
+            rejected_root_attempts.append(
+                {
+                    "attempt": root_attempt + 1,
+                    "hard_failure_count": len(
+                        root_report.hard_failures
+                    ),
+                    "repair_history": root_repair_history,
+                }
+            )
         if has_explicit_failures(root_report):
             root_item.id = item_id
             root_report.item_id = item_id
@@ -780,6 +855,7 @@ class CARSParentAnchored(CATGapRepairSearch):
                         "stage": "root_admission_rejected",
                         "hard_failure_count": len(root_report.hard_failures),
                         "repair_history": root_repair_history,
+                        "rejected_root_attempts": rejected_root_attempts,
                     }
                 ],
                 termination_reason="unrepaired_root_failure",
@@ -807,6 +883,8 @@ class CARSParentAnchored(CATGapRepairSearch):
             path_relative_reward=0.0,
             validation=root_validation,
             repair_history=root_repair_history,
+            root_generation_attempts=len(rejected_root_attempts) + 1,
+            rejected_root_attempts=rejected_root_attempts,
         )
         nodes = {0: root}
         next_id = 1
@@ -814,7 +892,17 @@ class CARSParentAnchored(CATGapRepairSearch):
         termination_reason = "iterations"
         no_gain_rounds = 0
 
-        for iteration in range(self.iterations):
+        total_iteration_limit = (
+            self.iterations + self.max_risk_resolution_iterations
+        )
+        for iteration in range(total_iteration_limit):
+            if iteration >= self.iterations:
+                current_best = max(
+                    nodes.values(), key=self._final_rank
+                )
+                if self._critical_risk_count(current_best) == 0:
+                    termination_reason = "critical_risk_resolved"
+                    break
             budget_reason = self._budget_reason(contract, cost)
             if budget_reason:
                 termination_reason = budget_reason
@@ -831,8 +919,9 @@ class CARSParentAnchored(CATGapRepairSearch):
             assert parent.report is not None
             if has_explicit_failures(parent.report):
                 raise RuntimeError("a deterministic-fail node entered the CARS tree")
-            branch_count = self.branch_width
-            branch_priors = [1.0 / branch_count] * branch_count
+            branch_count = (
+                1 if self.progressive_widening else self.branch_width
+            )
             generated: list[
                 tuple[
                     CandidateItem,
@@ -846,28 +935,64 @@ class CARSParentAnchored(CATGapRepairSearch):
             for branch in range(branch_count):
                 if self._budget_reason(contract, cost):
                     break
+                item: CandidateItem | None = None
+                action_focus = "holistic"
+                action_prior = 1.0 / branch_count
                 generation_usage = UsageCost()
-                response = self.client.complete_json(
-                    eqpr_reflection_messages(
-                        contract,
-                        parent.item,
-                        parent.direction,
-                        branch,
-                        trajectory=search_trajectory(
-                            nodes, parent.node_id
-                        ),
+                duplicate_attempt_limit = max(
+                    self.max_duplicate_attempts,
+                    (
+                        self.max_critical_duplicate_attempts
+                        if self._critical_risk_count(parent) > 0
+                        else 0
+                    ),
+                )
+                for _ in range(duplicate_attempt_limit + 1):
+                    action_focus, action_prior = self._next_reflection_action(
+                        parent
                     )
-                )
-                cost.add(response.usage)
-                generation_usage.add(response.usage)
-                item = _item_from_response(
-                    response.payload, parent=parent.item
-                )
-                action = "eqpr_reflection"
-                fingerprint = candidate_fingerprint(item)
-                if fingerprint in seen:
+                    parent.used_actions.append(action_focus)
+                    parent.expansion_attempts += 1
+                    response = self.client.complete_json(
+                        eqpr_reflection_messages(
+                            contract,
+                            parent.item,
+                            parent.direction,
+                            parent.expansion_attempts - 1,
+                            trajectory=search_trajectory(
+                                nodes, parent.node_id
+                            ),
+                            action_focus=(
+                                action_focus
+                                if self.progressive_widening
+                                else None
+                            ),
+                            unmet_targets=(
+                                parent.unmet_targets
+                                if self.progressive_widening
+                                else ()
+                            ),
+                        )
+                    )
+                    cost.add(response.usage)
+                    generation_usage.add(response.usage)
+                    candidate = _item_from_response(
+                        response.payload, parent=parent.item
+                    )
+                    fingerprint = candidate_fingerprint(candidate)
+                    if fingerprint not in seen:
+                        item = candidate
+                        seen.add(fingerprint)
+                        break
+                    parent.duplicate_attempts += 1
+                if item is None:
+                    parent.saturated = True
                     continue
-                seen.add(fingerprint)
+                action = (
+                    f"eqpr_reflection:{action_focus}"
+                    if self.progressive_widening
+                    else "eqpr_reflection"
+                )
                 report = verify_candidate(item, contract)
                 item, report, repair_history = self._repair_before_admission(
                     contract,
@@ -892,15 +1017,21 @@ class CARSParentAnchored(CATGapRepairSearch):
                         report,
                         generation_usage,
                         action,
-                        branch_priors[branch],
+                        action_prior,
                         repair_history,
                     )
                 )
             if not generated:
-                termination_reason = (
-                    self._budget_reason(contract, cost)
-                    or "no_novel_children"
-                )
+                budget_reason = self._budget_reason(contract, cost)
+                if budget_reason:
+                    termination_reason = budget_reason
+                    break
+                # A duplicate or irreparable proposal saturates only this
+                # state. Other expandable nodes remain eligible.
+                if self._select_relative(nodes):
+                    termination_reason = "local_state_saturated"
+                    continue
+                termination_reason = "tree_exhausted"
                 break
 
             anchor = (
@@ -944,7 +1075,7 @@ class CARSParentAnchored(CATGapRepairSearch):
                 }
             )
             consensus = score_setwise_consensus(
-                self.client,
+                self.setwise_client,
                 contract,
                 canonical_rows,
                 evidence_by_id=evidence_by_id,
@@ -953,6 +1084,9 @@ class CARSParentAnchored(CATGapRepairSearch):
                 adaptive_repeat=self.setwise_adaptive_repeat,
                 min_winner_confidence=(
                     self.setwise_min_winner_confidence
+                ),
+                repeat_on_material_risk=(
+                    self.setwise_repeat_on_material_risk
                 ),
                 seed=seed,
             )
@@ -975,6 +1109,28 @@ class CARSParentAnchored(CATGapRepairSearch):
                 if anchor.validation is not None
                 else 0.0
             )
+            anchor_feedback = consensus.feedback["anchor"]
+            anchor.risk_flags = tuple(
+                dict.fromkeys(
+                    (*anchor.risk_flags, *anchor_feedback.risk_flags)
+                )
+            )
+            anchor.unmet_targets = tuple(
+                dict.fromkeys(
+                    (
+                        *anchor.unmet_targets,
+                        *anchor_feedback.unmet_targets,
+                    )
+                )
+            )
+            anchor.unit_consistent = anchor_feedback.unit_consistent
+            anchor.unit_evidence = anchor_feedback.unit_evidence
+            if anchor_feedback.recommended_action != "holistic":
+                anchor.recommended_action = (
+                    anchor_feedback.recommended_action
+                )
+            anchor_risk_count = len(anchor_feedback.risk_flags)
+            anchor_unmet_count = len(anchor_feedback.unmet_targets)
             for generated_index, (
                 item,
                 report,
@@ -1005,6 +1161,16 @@ class CARSParentAnchored(CATGapRepairSearch):
                     - parent.path_relative_reward
                 )
                 candidate_feedback = consensus.feedback[candidate_id]
+                risk_delta = (
+                    len(candidate_feedback.risk_flags)
+                    - anchor_risk_count
+                )
+                anchor_delta -= self.material_risk_penalty * risk_delta
+                unmet_delta = (
+                    len(candidate_feedback.unmet_targets)
+                    - anchor_unmet_count
+                )
+                anchor_delta -= self.unmet_target_penalty * unmet_delta
                 direction = candidate_feedback.direction
                 critic = CriticScore(
                     score=edge_reward,
@@ -1033,6 +1199,13 @@ class CARSParentAnchored(CATGapRepairSearch):
                     validation=validation,
                     setwise_repeats_used=consensus.repeats,
                     repair_history=repair_history,
+                    risk_flags=candidate_feedback.risk_flags,
+                    unmet_targets=candidate_feedback.unmet_targets,
+                    unit_consistent=candidate_feedback.unit_consistent,
+                    unit_evidence=candidate_feedback.unit_evidence,
+                    recommended_action=(
+                        candidate_feedback.recommended_action
+                    ),
                 )
                 nodes[next_id] = child
                 parent.children.append(next_id)
@@ -1055,6 +1228,9 @@ class CARSParentAnchored(CATGapRepairSearch):
                 + self.min_utility_gain
                 and consensus.winner_agreement
                 >= self.min_consensus_agreement
+                and not consensus.feedback[
+                    consensus.ranking[0]
+                ].risk_flags
             ):
                 no_gain_rounds += 1
             else:
@@ -1068,6 +1244,55 @@ class CARSParentAnchored(CATGapRepairSearch):
         # can make the method return a known-broken cheap root instead of a
         # successfully repaired child. Use cost only as a tie-breaker here.
         best = max(nodes.values(), key=self._final_rank)
+        finalists = sorted(
+            nodes.values(), key=self._final_rank, reverse=True
+        )[: self.final_setwise_candidates]
+        if len(finalists) > 1:
+            finalist_rows = [
+                (f"node:{node.node_id}", node.item)
+                for node in finalists
+            ]
+            finalist_evidence = {
+                f"node:{node.node_id}": (
+                    node.validation.to_dict()
+                    if node.validation is not None
+                    else {}
+                )
+                for node in finalists
+            }
+            final_seed = int(
+                hashlib.sha256(
+                    f"{contract.id}:{item_id}:final".encode("utf-8")
+                ).hexdigest()[:16],
+                16,
+            )
+            final_consensus = score_setwise_consensus(
+                self.setwise_client,
+                contract,
+                finalist_rows,
+                evidence_by_id=finalist_evidence,
+                repeats=self.final_setwise_repeats,
+                tie_break_repeat=True,
+                adaptive_repeat=self.final_setwise_adaptive_repeat,
+                min_winner_confidence=(
+                    self.setwise_min_winner_confidence
+                ),
+                repeat_on_material_risk=True,
+                seed=final_seed,
+            )
+            cost.add(final_consensus.usage)
+            finalist_by_id = {
+                f"node:{node.node_id}": node for node in finalists
+            }
+            best = finalist_by_id[final_consensus.ranking[0]]
+            for rank, candidate_id in enumerate(
+                final_consensus.ranking, start=1
+            ):
+                finalist = finalist_by_id[candidate_id]
+                finalist.final_selection_rank = rank
+                finalist.final_selection_repeats = (
+                    final_consensus.repeats
+                )
         best.item.id = item_id
         assert best.report is not None
         best.report.item_id = item_id
@@ -1085,6 +1310,12 @@ class CARSParentAnchored(CATGapRepairSearch):
                 "relative_edge_reward": node.relative_edge_reward,
                 "path_relative_reward": node.path_relative_reward,
                 "search_utility": self._relative_utility(node),
+                "critical_risk_count": self._critical_risk_count(node),
+                "risk_adjusted_path_reward": (
+                    node.path_relative_reward
+                    - self.critical_risk_penalty
+                    * self._critical_risk_count(node)
+                ),
                 "relative_rank": node.relative_rank,
                 "relative_group_size": node.relative_group_size,
                 "comparison_anchor_id": node.comparison_anchor_id,
@@ -1104,6 +1335,27 @@ class CARSParentAnchored(CATGapRepairSearch):
                 ),
                 "setwise_repeats_used": node.setwise_repeats_used,
                 "repair_history": node.repair_history,
+                "risk_flags": list(node.risk_flags),
+                "unmet_targets": list(node.unmet_targets),
+                "unit_consistent": node.unit_consistent,
+                "unit_evidence": node.unit_evidence,
+                "recommended_action": node.recommended_action,
+                "used_actions": list(node.used_actions),
+                "expansion_attempts": node.expansion_attempts,
+                "duplicate_attempts": node.duplicate_attempts,
+                "saturated": node.saturated,
+                "final_selection_rank": node.final_selection_rank,
+                "final_selection_repeats": node.final_selection_repeats,
+                "root_generation_attempts": (
+                    node.root_generation_attempts
+                    if node.node_id == 0
+                    else None
+                ),
+                "rejected_root_attempts": (
+                    node.rejected_root_attempts
+                    if node.node_id == 0
+                    else []
+                ),
                 "generation_cost": node.generation_cost.to_dict(),
                 "cumulative_tokens": node.cumulative_tokens,
             }
@@ -1157,6 +1409,7 @@ class CARSParentAnchored(CATGapRepairSearch):
                 for finding in report.findings
                 if finding.status.value == "fail"
             ]
+            schema_error = ""
             for schema_attempt in range(2):
                 response = self.client.complete_json(messages)
                 cost.add(response.usage)
@@ -1166,9 +1419,10 @@ class CARSParentAnchored(CATGapRepairSearch):
                         item, response.payload, patch
                     )
                     break
-                except ValueError:
+                except ValueError as error:
+                    schema_error = str(error)
                     if schema_attempt == 1:
-                        raise
+                        break
                     messages = [
                         *messages,
                         {
@@ -1187,7 +1441,21 @@ class CARSParentAnchored(CATGapRepairSearch):
                             ),
                         },
                     ]
-            assert repaired is not None
+            if repaired is None:
+                history.append(
+                    {
+                        "round": repair_round + 1,
+                        "target_codes": list(patch.target_codes),
+                        "before_failures": before_failures,
+                        "after_failures": before_failures,
+                        "changed": False,
+                        "schema_error": schema_error,
+                    }
+                )
+                # An invalid local patch is not allowed to corrupt the state
+                # or abort the whole search. Keep the explicit failure so the
+                # candidate is rejected by admission control.
+                break
             item = repaired
             report = verify_candidate(item, contract)
             after_fingerprint = candidate_fingerprint(item)
@@ -1215,44 +1483,177 @@ class CARSParentAnchored(CATGapRepairSearch):
                     + "。必须根据最新验证证据实际更改相关字段，"
                     "不得原样返回。"
                 )
+        remaining_failures = {
+            finding.code
+            for finding in report.findings
+            if finding.status.value == "fail"
+        }
+        selected_option = str(
+            item.options.get(item.answer, "")
+        ).strip()
+        normalized_selected_option = "".join(
+            selected_option.split()
+        )
+        normalized_rationale = "".join(item.rationale.split())
+        rationale_supports_declared_option = (
+            len(normalized_selected_option) >= 2
+            and normalized_selected_option in normalized_rationale
+        )
+        if (
+            remaining_failures
+            and remaining_failures
+            <= {"unique_answer", "answer_consistency"}
+            and item.formal_representation is not None
+            and item.formal_representation.kind != "unsupported"
+            and rationale_supports_declared_option
+        ):
+            previous_expression = (
+                item.formal_representation.expression
+            )
+            item.formal_representation = FormalRepresentation(
+                kind="unsupported",
+                expression="",
+                symbols={},
+                tolerance=item.formal_representation.tolerance,
+            )
+            report = verify_candidate(item, contract)
+            history.append(
+                {
+                    "round": "formal_evidence_demotion",
+                    "target_codes": sorted(remaining_failures),
+                    "before_failures": sorted(remaining_failures),
+                    "after_failures": [
+                        finding.code
+                        for finding in report.findings
+                        if finding.status.value == "fail"
+                    ],
+                    "changed": True,
+                    "previous_expression": previous_expression,
+                    "reason": (
+                        "LLM patch failed to reconcile auxiliary formal "
+                        "evidence with the natural-language item"
+                    ),
+                }
+            )
         return item, report, history
 
     def _relative_utility(self, candidate: SearchNode) -> float:
         return (
             candidate.path_relative_reward
+            - self.critical_risk_penalty
+            * self._critical_risk_count(candidate)
             - self.cost_penalty * candidate.cumulative_tokens
         )
 
     @staticmethod
-    def _final_rank(candidate: SearchNode) -> tuple[float, float, int]:
+    def _critical_risk_count(candidate: SearchNode) -> int:
+        critical = {
+            "mathematical_correctness",
+            "answer_consistency",
+            "out_of_scope",
+            "difficulty_mismatch",
+        }
+        return len(critical.intersection(candidate.risk_flags))
+
+    def _final_rank(
+        self, candidate: SearchNode
+    ) -> tuple[float, float, int]:
         assert candidate.report is not None
         return (
             -float(len(candidate.report.hard_failures)),
-            candidate.path_relative_reward,
+            candidate.path_relative_reward
+            - self.critical_risk_penalty
+            * self._critical_risk_count(candidate),
             -candidate.cumulative_tokens,
         )
+
+    def _child_capacity(self, node: SearchNode) -> int:
+        if not self.progressive_widening:
+            return self.branch_width
+        capacity = math.ceil(
+            self.progressive_widening_k
+            * max(1, node.visits) ** self.progressive_widening_alpha
+        )
+        return max(1, min(self.max_children_per_node, capacity))
+
+    @staticmethod
+    def _next_reflection_action(
+        node: SearchNode,
+    ) -> tuple[str, float]:
+        risk_to_action = {
+            "objective_alignment": "objective_alignment",
+            "cognitive_depth": "cognitive_depth",
+            "distractor_quality": "distractor_quality",
+            "clarity": "clarity",
+            "context_units": "context_units",
+            "near_duplicate": "novelty",
+            "out_of_scope": "objective_alignment",
+            "difficulty_mismatch": "cognitive_depth",
+            "mathematical_correctness": "holistic",
+            "answer_consistency": "holistic",
+        }
+        ordered: list[str] = [node.recommended_action]
+        ordered.extend(
+            risk_to_action[risk]
+            for risk in node.risk_flags
+            if risk in risk_to_action
+        )
+        ordered.extend(
+            [
+                "holistic",
+                "objective_alignment",
+                "context_units",
+                "cognitive_depth",
+                "distractor_quality",
+                "clarity",
+                "novelty",
+            ]
+        )
+        unique = list(dict.fromkeys(ordered))
+        action = next(
+            (value for value in unique if value not in node.used_actions),
+            "novelty",
+        )
+        if action == node.recommended_action:
+            return action, 0.45
+        if action in {
+            risk_to_action[risk]
+            for risk in node.risk_flags
+            if risk in risk_to_action
+        }:
+            return action, 0.25
+        return action, 0.10
 
     def _select_relative(
         self, nodes: dict[int, SearchNode]
     ) -> list[int]:
+        def can_add_child(node: SearchNode) -> bool:
+            if node.depth >= self.depth_limit or node.saturated:
+                return False
+            if not self.progressive_widening:
+                return not node.children
+            return len(node.children) < self._child_capacity(node)
+
         def expandable(node_id: int) -> bool:
             node = nodes[node_id]
-            if not node.children:
-                return node.depth < self.depth_limit
+            if can_add_child(node):
+                return True
             return any(expandable(child_id) for child_id in node.children)
 
         if not expandable(0):
             return []
         path = [0]
         current = nodes[0]
-        while current.children:
+        while True:
+            if can_add_child(current):
+                return path
             eligible = [
                 child_id
                 for child_id in current.children
                 if expandable(child_id)
             ]
             if not eligible:
-                break
+                return []
 
             def puct(node_id: int) -> float:
                 child = nodes[node_id]
@@ -1270,7 +1671,6 @@ class CARSParentAnchored(CATGapRepairSearch):
             selected_id = max(eligible, key=puct)
             path.append(selected_id)
             current = nodes[selected_id]
-        return path
 
 
 class CARSIncumbentAnchored(CARSParentAnchored):
@@ -1320,6 +1720,8 @@ def eqpr_reflection_messages(
     branch: int,
     *,
     trajectory: list[dict[str, Any]] | None = None,
+    action_focus: str | None = None,
+    unmet_targets: tuple[str, ...] = (),
 ) -> list[dict[str, str]]:
     import json
 
@@ -1341,6 +1743,32 @@ def eqpr_reflection_messages(
         ),
     }
     history = trajectory if trajectory is not None else [state]
+    focus_instructions = {
+        "holistic": "综合检查并改进当前最重要的质量短板。",
+        "objective_alignment": "优先改进知识点、能力与认知层级对教育目标的契合。",
+        "context_units": "优先检查并改进情境真实性、数量级、单位和条件完整性。",
+        "cognitive_depth": "优先提升所需推理深度，避免只做表层代入或机械计算。",
+        "distractor_quality": "优先改进干扰项，使其对应真实且彼此不同的错误路径。",
+        "clarity": "优先消除题干、选项和解析中的歧义与表达缺口。",
+        "novelty": "在保持教育目标不变的前提下探索与已有轨迹实质不同的题目设计。",
+    }
+    focus_text = (
+        "\n本次类型化探索动作："
+        + focus_instructions.get(action_focus, focus_instructions["holistic"])
+        + "\n全局质量不变量：若使用单位或数量级，题干必须给出完整且相容的单位，"
+        "解析须从原始单位独立换算；不得在解析中临时添加题干未声明的比例约定，"
+        "也不得依靠整体缩放后极值点巧合不变来掩盖量纲错误。"
+        if action_focus is not None
+        else ""
+    )
+    unmet_text = (
+        "\n上一轮尚无实际使用证据的目标知识点："
+        + json.dumps(list(unmet_targets), ensure_ascii=False)
+        + "。新题必须让这些知识点在正确解法中发挥不可替代的作用，"
+        "不能只在题干或解析中出现术语。"
+        if unmet_targets
+        else ""
+    )
     return [
         {
             "role": "system",
@@ -1358,6 +1786,8 @@ def eqpr_reflection_messages(
 教育目标：{json.dumps(objective_payload(contract), ensure_ascii=False)}
 当前联合状态：{json.dumps(state, ensure_ascii=False)}
 Critic反馈：{direction}
+{focus_text}
+{unmet_text}
 完整轨迹：{json.dumps(history, ensure_ascii=False)}
 不得复述原始数据题目。只输出以下扁平 JSON Schema，不得把题目放进 question、
 item 或 candidate 嵌套字段，不得省略任何字段：

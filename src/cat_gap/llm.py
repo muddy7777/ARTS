@@ -66,6 +66,14 @@ class OpenAICompatibleJSONClient:
         if self.repair_max_tokens <= 0:
             raise LLMError("repair_max_tokens must be positive")
         self.timeout_seconds = int(config.get("timeout_seconds", 120))
+        self.max_request_retries = int(
+            config.get("max_request_retries", 0)
+        )
+        self.request_retry_backoff_seconds = float(
+            config.get("request_retry_backoff_seconds", 1.0)
+        )
+        if self.max_request_retries < 0:
+            raise LLMError("max_request_retries must be non-negative")
         self.extra_body = dict(config.get("extra_body", {}))
         ledger_path = config.get("usage_ledger_path")
         self.usage_ledger_path = (
@@ -117,14 +125,35 @@ class OpenAICompatibleJSONClient:
             method="POST",
         )
         started = time.monotonic()
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout_seconds) as response:
-                body = json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
-            raise LLMError(f"Provider returned HTTP {exc.code}: {detail[:1000]}") from exc
-        except (urllib.error.URLError, TimeoutError) as exc:
-            raise LLMError(f"Provider request failed: {exc}") from exc
+        attempts = 0
+        while True:
+            attempts += 1
+            try:
+                with urllib.request.urlopen(
+                    request, timeout=self.timeout_seconds
+                ) as response:
+                    body = json.loads(response.read().decode("utf-8"))
+                break
+            except urllib.error.HTTPError as exc:
+                retryable = exc.code in {429, 500, 502, 503, 504}
+                if retryable and attempts <= self.max_request_retries:
+                    time.sleep(
+                        self.request_retry_backoff_seconds
+                        * 2 ** (attempts - 1)
+                    )
+                    continue
+                detail = exc.read().decode("utf-8", errors="replace")
+                raise LLMError(
+                    f"Provider returned HTTP {exc.code}: {detail[:1000]}"
+                ) from exc
+            except (urllib.error.URLError, TimeoutError) as exc:
+                if attempts <= self.max_request_retries:
+                    time.sleep(
+                        self.request_retry_backoff_seconds
+                        * 2 ** (attempts - 1)
+                    )
+                    continue
+                raise LLMError(f"Provider request failed: {exc}") from exc
         latency_ms = round((time.monotonic() - started) * 1000)
         try:
             content = body["choices"][0]["message"]["content"]
@@ -135,7 +164,7 @@ class OpenAICompatibleJSONClient:
         usage_cost = UsageCost(
             prompt_tokens=int(usage.get("prompt_tokens", 0)),
             completion_tokens=int(usage.get("completion_tokens", 0)),
-            calls=1,
+            calls=attempts,
             latency_ms=latency_ms,
         )
         self._append_usage_ledger(

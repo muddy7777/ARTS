@@ -17,6 +17,7 @@ from cat_gap.experimental_methods import (
     _item_from_response,
     cat_patch_messages,
     eqpr_reflection_messages,
+    structured_relative_reward,
 )
 from cat_gap.io import read_jsonl
 from cat_gap.llm import LLMResponse, SequenceJSONClient
@@ -549,6 +550,21 @@ def test_cars_critical_risk_outweighs_one_binary_setwise_win() -> None:
         critical_risk_penalty=6.0,
     )
     assert runner._relative_utility(safe) > runner._relative_utility(risky)
+
+
+def test_cars_structured_evidence_penalties_enter_edge_reward() -> None:
+    reward = structured_relative_reward(
+        rank_delta=0.5,
+        failure_delta=0,
+        validation_delta=0.25,
+        risk_delta=2,
+        unmet_delta=1,
+        deterministic_failure_penalty=4.0,
+        material_risk_penalty=0.75,
+        unmet_target_penalty=1.25,
+    )
+
+    assert reward == 0.0
 
 
 def test_cat_uses_eqpr_reflection_when_there_are_no_explicit_failures() -> None:

@@ -15,7 +15,7 @@ from .contracts import contract_hash, load_contract
 from .contracts import validate_contract
 from .io import read_json, read_jsonl, write_json, write_jsonl
 from .llm import OpenAICompatibleJSONClient
-from .models import CandidateItem
+from .models import CandidateItem, UsageCost
 from .verification import verify_candidate
 from .experimental_methods import (
     BestOfN,
@@ -153,8 +153,23 @@ def _run_baseline(config_path: str, method_name: str, item_id: str) -> dict[str,
         _resolve(root, contract_config["input_path"]),
         _resolve(root, contract_config["schema_path"]),
     )
-    client = OpenAICompatibleJSONClient(_model_config(config["generation"], root))
-    runner = _make_runner(method_name, client, config, root=root)
+    usage_context = {
+        "experiment": str(config.get("experiment", {}).get("name", "single")),
+        "method": method_name,
+        "item_id": item_id,
+    }
+    client = OpenAICompatibleJSONClient(
+        _model_config(
+            config["generation"], root, usage_context=usage_context
+        )
+    )
+    runner = _make_runner(
+        method_name,
+        client,
+        config,
+        root=root,
+        usage_context=usage_context,
+    )
     result = runner.run(contract, item_id)
     output_dir = _resolve(root, config["outputs"]["directory"]) / method_name / item_id
     write_json(output_dir / "result.json", result.to_dict())
@@ -182,13 +197,11 @@ def _run_development(
     schema = read_json(_resolve(root, config["contract"]["schema_path"]))
     contracts = [validate_contract(row, schema) for row in contract_rows]
 
-    client = OpenAICompatibleJSONClient(_model_config(config["generation"], root))
-    runner = _make_runner(method_name, client, config, root=root)
     output_root = _resolve(root, config["outputs"]["directory"]) / method_name
     generation_config = _public_model_config(config["generation"])
     generation_config_hash = _dictionary_hash(generation_config)
     execution_config = {
-        "runner_protocol_version": 9,
+        "runner_protocol_version": 10,
         "method": method_name,
         "method_config": config.get(method_name, {}),
         "generation_config": generation_config,
@@ -222,7 +235,27 @@ def _run_development(
         task: tuple[int, Any, str, Path]
     ) -> tuple[str, dict[str, Any]]:
         index, contract, item_id, result_path = task
+        usage_context = {
+            "experiment": str(experiment["name"]),
+            "method": method_name,
+            "item_id": item_id,
+            "contract_id": contract.id,
+        }
         try:
+            client = OpenAICompatibleJSONClient(
+                _model_config(
+                    config["generation"],
+                    root,
+                    usage_context=usage_context,
+                )
+            )
+            runner = _make_runner(
+                method_name,
+                client,
+                config,
+                root=root,
+                usage_context=usage_context,
+            )
             result = runner.run(contract, item_id).to_dict()
         except Exception as exc:
             failure = {
@@ -263,6 +296,19 @@ def _run_development(
                     flush=True,
                 )
 
+    for failure in failures:
+        failure["recorded_partial_cost"] = _ledger_usage_for_item(
+            config,
+            root,
+            experiment_name=str(experiment["name"]),
+            method_name=method_name,
+            item_id=failure["item_id"],
+        ).to_dict()
+        write_json(
+            output_root / failure["contract_id"] / "failure.json",
+            failure,
+        )
+
     summary = _summarize_development(
         experiment_name=str(experiment["name"]),
         method_name=method_name,
@@ -300,6 +346,17 @@ def _summarize_development(
         total_tokens += int(result["cost"]["total_tokens"])
         total_calls += int(result["cost"]["calls"])
         total_latency_ms += int(result["cost"]["latency_ms"])
+    failed_usage = UsageCost()
+    for failure in failures:
+        partial = dict(failure.get("recorded_partial_cost", {}))
+        failed_usage.add(
+            UsageCost(
+                prompt_tokens=int(partial.get("prompt_tokens", 0)),
+                completion_tokens=int(partial.get("completion_tokens", 0)),
+                calls=int(partial.get("calls", 0)),
+                latency_ms=int(partial.get("latency_ms", 0)),
+            )
+        )
     return {
         "experiment": experiment_name,
         "method": method_name,
@@ -311,14 +368,60 @@ def _summarize_development(
         "completed_items": len(results),
         "failed_items": len(failures),
         "decisions": decisions,
-        "total_tokens": total_tokens,
-        "total_calls": total_calls,
-        "total_latency_ms": total_latency_ms,
+        "completed_result_tokens": total_tokens,
+        "completed_result_calls": total_calls,
+        "failed_partial_cost": failed_usage.to_dict(),
+        "total_tokens": total_tokens + failed_usage.total_tokens,
+        "total_calls": total_calls + failed_usage.calls,
+        "total_latency_ms": total_latency_ms + failed_usage.latency_ms,
         "failures": failures,
     }
 
 
-def _model_config(config: dict[str, Any], root: Path) -> dict[str, Any]:
+def _ledger_usage_for_item(
+    config: dict[str, Any],
+    root: Path,
+    *,
+    experiment_name: str,
+    method_name: str,
+    item_id: str,
+) -> UsageCost:
+    total = UsageCost()
+    seen_paths: set[Path] = set()
+    for section_name in ("generation", "verification", "search_scoring"):
+        section = config.get(section_name)
+        if not isinstance(section, dict) or not section.get("usage_ledger_path"):
+            continue
+        path = _resolve(root, str(section["usage_ledger_path"]))
+        if path in seen_paths or not path.exists():
+            continue
+        seen_paths.add(path)
+        for row in read_jsonl(path):
+            context = dict(row.get("context") or {})
+            if (
+                context.get("experiment") != experiment_name
+                or context.get("method") != method_name
+                or context.get("item_id") != item_id
+            ):
+                continue
+            usage = dict(row.get("usage") or {})
+            total.add(
+                UsageCost(
+                    prompt_tokens=int(usage.get("prompt_tokens", 0)),
+                    completion_tokens=int(usage.get("completion_tokens", 0)),
+                    calls=int(usage.get("calls", 0)),
+                    latency_ms=int(usage.get("latency_ms", 0)),
+                )
+            )
+    return total
+
+
+def _model_config(
+    config: dict[str, Any],
+    root: Path,
+    *,
+    usage_context: dict[str, str] | None = None,
+) -> dict[str, Any]:
     resolved = dict(config)
     if resolved.get("env_file"):
         resolved["env_file"] = str(_resolve(root, str(resolved["env_file"])))
@@ -326,11 +429,14 @@ def _model_config(config: dict[str, Any], root: Path) -> dict[str, Any]:
         resolved["usage_ledger_path"] = str(
             _resolve(root, str(resolved["usage_ledger_path"]))
         )
+    if usage_context:
+        resolved["usage_context"] = dict(usage_context)
     return resolved
 
 
 def _public_model_config(config: dict[str, Any]) -> dict[str, Any]:
     allowed = {
+        "protocol",
         "provider",
         "base_url",
         "api_key_env",
@@ -358,17 +464,32 @@ def _make_runner(
     config: dict[str, Any],
     *,
     root: Path,
+    usage_context: dict[str, str] | None = None,
 ) -> Any:
     verification_client = (
         OpenAICompatibleJSONClient(
-            _model_config(config["verification"], root)
+            _model_config(
+                config["verification"],
+                root,
+                usage_context={
+                    **(usage_context or {}),
+                    "client_role": "verification",
+                },
+            )
         )
         if isinstance(config.get("verification"), dict)
         else None
     )
     setwise_client = (
         OpenAICompatibleJSONClient(
-            _model_config(config["search_scoring"], root)
+            _model_config(
+                config["search_scoring"],
+                root,
+                usage_context={
+                    **(usage_context or {}),
+                    "client_role": "search_scoring",
+                },
+            )
         )
         if isinstance(config.get("search_scoring"), dict)
         else None
@@ -636,7 +757,6 @@ def _score_development(
     output_root = _resolve(root, config["outputs"]["directory"])
     scoring_config = _public_model_config(config["scoring"])
     scoring_config_hash = _dictionary_hash(scoring_config)
-    client = OpenAICompatibleJSONClient(_model_config(config["scoring"], root))
     worker_count = workers or int(experiment.get("parallel_workers", 1))
     score_root = output_root / "eqpr_critic_scores"
     tasks: list[tuple[str, str, dict[str, Any], Path]] = []
@@ -667,6 +787,20 @@ def _score_development(
         method, contract_id, generation_result, score_path = task
         item = CandidateItem.from_dict(generation_result["item"])
         item_hash = _dictionary_hash(generation_result["item"])
+        scoring_context = {
+            "experiment": str(experiment["name"]),
+            "method": method,
+            "item_id": str(generation_result.get("item_id", item.id)),
+            "contract_id": contract_id,
+            "client_role": "final_scoring",
+        }
+        client = OpenAICompatibleJSONClient(
+            _model_config(
+                config["scoring"],
+                root,
+                usage_context=scoring_context,
+            )
+        )
         critic = score_with_eqpr_critic(client, contracts[contract_id], item)
         row = {
             "method": method,

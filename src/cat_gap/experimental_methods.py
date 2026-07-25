@@ -296,6 +296,28 @@ def backpropagate_search_reward(
         nodes[node_id].value_sum += reward
 
 
+def structured_relative_reward(
+    *,
+    rank_delta: float,
+    failure_delta: int,
+    validation_delta: float,
+    risk_delta: int,
+    unmet_delta: int,
+    deterministic_failure_penalty: float,
+    material_risk_penalty: float,
+    unmet_target_penalty: float,
+) -> float:
+    """Combine relative quality and process evidence into one edge reward."""
+
+    return (
+        5.0 * rank_delta
+        - deterministic_failure_penalty * failure_delta
+        + validation_delta
+        - material_risk_penalty * risk_delta
+        - unmet_target_penalty * unmet_delta
+    )
+
+
 class EQPR:
     name = "eqpr"
 
@@ -1148,10 +1170,26 @@ class CARSParentAnchored(CATGapRepairSearch):
                 validation_delta = (
                     validation.reward - anchor_validation_reward
                 )
-                anchor_delta = (
-                    5.0 * rank_delta
-                    - self.deterministic_failure_penalty * failure_delta
-                    + validation_delta
+                candidate_feedback = consensus.feedback[candidate_id]
+                risk_delta = (
+                    len(candidate_feedback.risk_flags)
+                    - anchor_risk_count
+                )
+                unmet_delta = (
+                    len(candidate_feedback.unmet_targets)
+                    - anchor_unmet_count
+                )
+                anchor_delta = structured_relative_reward(
+                    rank_delta=rank_delta,
+                    failure_delta=failure_delta,
+                    validation_delta=validation_delta,
+                    risk_delta=risk_delta,
+                    unmet_delta=unmet_delta,
+                    deterministic_failure_penalty=(
+                        self.deterministic_failure_penalty
+                    ),
+                    material_risk_penalty=self.material_risk_penalty,
+                    unmet_target_penalty=self.unmet_target_penalty,
                 )
                 global_relative_reward = (
                     anchor.path_relative_reward + anchor_delta
@@ -1160,17 +1198,6 @@ class CARSParentAnchored(CATGapRepairSearch):
                     global_relative_reward
                     - parent.path_relative_reward
                 )
-                candidate_feedback = consensus.feedback[candidate_id]
-                risk_delta = (
-                    len(candidate_feedback.risk_flags)
-                    - anchor_risk_count
-                )
-                anchor_delta -= self.material_risk_penalty * risk_delta
-                unmet_delta = (
-                    len(candidate_feedback.unmet_targets)
-                    - anchor_unmet_count
-                )
-                anchor_delta -= self.unmet_target_penalty * unmet_delta
                 direction = candidate_feedback.direction
                 critic = CriticScore(
                     score=edge_reward,

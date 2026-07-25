@@ -75,6 +75,10 @@ class OpenAICompatibleJSONClient:
         if self.max_request_retries < 0:
             raise LLMError("max_request_retries must be non-negative")
         self.extra_body = dict(config.get("extra_body", {}))
+        self.usage_context = {
+            str(key): str(value)
+            for key, value in dict(config.get("usage_context", {})).items()
+        }
         ledger_path = config.get("usage_ledger_path")
         self.usage_ledger_path = (
             Path(str(ledger_path)).expanduser() if ledger_path else None
@@ -143,16 +147,36 @@ class OpenAICompatibleJSONClient:
                     )
                     continue
                 detail = exc.read().decode("utf-8", errors="replace")
+                self._append_failed_usage_ledger(
+                    messages=messages,
+                    attempts=attempts,
+                    latency_ms=round(
+                        (time.monotonic() - started) * 1000
+                    ),
+                    error_type=f"HTTP{exc.code}",
+                )
                 raise LLMError(
                     f"Provider returned HTTP {exc.code}: {detail[:1000]}"
                 ) from exc
-            except (urllib.error.URLError, TimeoutError) as exc:
+            except (
+                urllib.error.URLError,
+                TimeoutError,
+                ConnectionError,
+            ) as exc:
                 if attempts <= self.max_request_retries:
                     time.sleep(
                         self.request_retry_backoff_seconds
                         * 2 ** (attempts - 1)
                     )
                     continue
+                self._append_failed_usage_ledger(
+                    messages=messages,
+                    attempts=attempts,
+                    latency_ms=round(
+                        (time.monotonic() - started) * 1000
+                    ),
+                    error_type=type(exc).__name__,
+                )
                 raise LLMError(f"Provider request failed: {exc}") from exc
         latency_ms = round((time.monotonic() - started) * 1000)
         try:
@@ -207,8 +231,57 @@ class OpenAICompatibleJSONClient:
             ).hexdigest(),
             "prompt_chars": len(canonical_prompt),
             "response_chars": len(content),
+            "status": "success",
+            "context": self.usage_context,
             "usage": usage.to_dict(),
         }
+        self._write_usage_row(row)
+
+    def _append_failed_usage_ledger(
+        self,
+        *,
+        messages: list[dict[str, str]],
+        attempts: int,
+        latency_ms: int,
+        error_type: str,
+    ) -> None:
+        if self.usage_ledger_path is None:
+            return
+        canonical_prompt = json.dumps(
+            messages, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
+        first_system = next(
+            (
+                message.get("content", "")
+                for message in messages
+                if message.get("role") == "system"
+            ),
+            "",
+        )
+        row = {
+            "call_id": str(uuid.uuid4()),
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "configured_model": self.model,
+            "response_model": "",
+            "purpose": str(first_system).split(":", 1)[0][:80],
+            "prompt_sha256": hashlib.sha256(
+                canonical_prompt.encode("utf-8")
+            ).hexdigest(),
+            "prompt_chars": len(canonical_prompt),
+            "response_chars": 0,
+            "status": "failed",
+            "error_type": error_type,
+            "context": self.usage_context,
+            "usage": UsageCost(
+                calls=attempts,
+                latency_ms=latency_ms,
+            ).to_dict(),
+        }
+        self._write_usage_row(row)
+
+    def _write_usage_row(self, row: dict[str, Any]) -> None:
+        if self.usage_ledger_path is None:
+            return
         with _LEDGER_LOCK:
             self.usage_ledger_path.parent.mkdir(parents=True, exist_ok=True)
             with self.usage_ledger_path.open("a", encoding="utf-8") as handle:

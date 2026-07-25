@@ -25,6 +25,10 @@ def test_usage_ledger_records_call_without_prompt_text(
             "api_key_env": "ledger_test_key",
             "model": "mock-model",
             "usage_ledger_path": str(ledger),
+            "usage_context": {
+                "method": "cars",
+                "item_id": "item-1",
+            },
         }
     )
     client._append_usage_ledger(
@@ -39,6 +43,11 @@ def test_usage_ledger_records_call_without_prompt_text(
     row = json.loads(ledger.read_text(encoding="utf-8"))
     assert row["usage"]["total_tokens"] == 12
     assert row["purpose"] == "CAT_FALLBACK_VALIDATOR"
+    assert row["status"] == "success"
+    assert row["context"] == {
+        "item_id": "item-1",
+        "method": "cars",
+    }
     assert "private prompt" not in ledger.read_text(encoding="utf-8")
 
 
@@ -123,3 +132,45 @@ def test_transient_request_retry_is_bounded_and_counted(
     assert response.payload == {"ok": True}
     assert response.usage.calls == 2
     assert response.usage.total_tokens == 5
+
+
+def test_terminal_connection_failure_is_retried_and_logged(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("failure_test_key", "secret")
+    ledger = tmp_path / "failure_usage.jsonl"
+    client = OpenAICompatibleJSONClient(
+        {
+            "api_key_env": "failure_test_key",
+            "model": "mock-model",
+            "usage_ledger_path": str(ledger),
+            "usage_context": {
+                "method": "eqpr",
+                "item_id": "item-2",
+            },
+            "max_request_retries": 1,
+            "request_retry_backoff_seconds": 0,
+        }
+    )
+    attempts = 0
+
+    def fail_connection(_request, timeout):
+        nonlocal attempts
+        attempts += 1
+        raise ConnectionResetError("reset")
+
+    monkeypatch.setattr("urllib.request.urlopen", fail_connection)
+
+    try:
+        client.complete_json([{"role": "user", "content": "test"}])
+    except LLMError as error:
+        assert "Provider request failed" in str(error)
+    else:
+        raise AssertionError("Expected terminal connection failure")
+
+    row = json.loads(ledger.read_text(encoding="utf-8"))
+    assert attempts == 2
+    assert row["status"] == "failed"
+    assert row["error_type"] == "ConnectionResetError"
+    assert row["usage"]["calls"] == 2
+    assert row["context"]["method"] == "eqpr"

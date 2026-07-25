@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import hashlib
 import json
+import math
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -16,11 +18,53 @@ from cat_gap.models import CandidateItem, GapContract, UsageCost
 
 
 ROOT = Path(__file__).resolve().parents[1]
+PAIRWISE_PROTOCOL_VERSION = 2
 
 
 def resolve(path: str) -> Path:
     value = Path(path)
     return value if value.is_absolute() else ROOT / value
+
+
+def dictionary_hash(value: dict[str, Any]) -> str:
+    canonical = json.dumps(
+        value,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def model_config(
+    config: dict[str, Any],
+    *,
+    usage_context: dict[str, str],
+) -> dict[str, Any]:
+    resolved = dict(config)
+    for key in ("env_file", "usage_ledger_path"):
+        if resolved.get(key):
+            resolved[key] = str(resolve(str(resolved[key])))
+    resolved["usage_context"] = usage_context
+    return resolved
+
+
+def wilson_interval(successes: int, total: int) -> list[float]:
+    if total <= 0:
+        return [0.0, 1.0]
+    z = 1.959963984540054
+    proportion = successes / total
+    denominator = 1 + z * z / total
+    center = (proportion + z * z / (2 * total)) / denominator
+    margin = (
+        z
+        * math.sqrt(
+            proportion * (1 - proportion) / total
+            + z * z / (4 * total * total)
+        )
+        / denominator
+    )
+    return [center - margin, center + margin]
 
 
 def _candidate_payload(item: CandidateItem) -> dict[str, Any]:
@@ -161,30 +205,68 @@ def main() -> None:
         if args.baseline_output_root
         else resolve(config["outputs"]["directory"])
     )
-    client = OpenAICompatibleJSONClient(config["scoring"])
+    scoring_fingerprint = {
+        "pairwise_protocol_version": PAIRWISE_PROTOCOL_VERSION,
+        "model_config": {
+            key: value
+            for key, value in config["scoring"].items()
+            if key not in {"env_file", "usage_ledger_path"}
+        },
+        "candidate_method": args.candidate_method,
+        "baseline_method": "eqpr",
+        "order_protocol": "both_orders_unanimous_else_tie",
+        "reference_policy": "gold_question_visible_to_judge_only",
+    }
+    scoring_config_hash = dictionary_hash(scoring_fingerprint)
 
     def run_one(contract_id: str) -> dict[str, Any]:
         path = output_root / f"{contract_id}.json"
-        if args.resume and path.exists():
-            return read_json(path)
-        eqpr = CandidateItem.from_dict(
-            read_json(
-                baseline_output_root
-                / "eqpr"
-                / contract_id
-                / "result.json"
-            )["item"]
+        eqpr_result = read_json(
+            baseline_output_root
+            / "eqpr"
+            / contract_id
+            / "result.json"
         )
-        cars = CandidateItem.from_dict(
-            read_json(
-                resolve(config["outputs"]["directory"])
-                / args.candidate_method
-                / contract_id
-                / "result.json"
-            )["item"]
+        candidate_result = read_json(
+            resolve(config["outputs"]["directory"])
+            / args.candidate_method
+            / contract_id
+            / "result.json"
+        )
+        eqpr_item_hash = dictionary_hash(eqpr_result["item"])
+        candidate_item_hash = dictionary_hash(candidate_result["item"])
+        if args.resume and path.exists():
+            existing = read_json(path)
+            if (
+                existing.get("scoring_config_hash")
+                == scoring_config_hash
+                and existing.get("eqpr_item_hash") == eqpr_item_hash
+                and existing.get("candidate_item_hash")
+                == candidate_item_hash
+            ):
+                return existing
+        eqpr = CandidateItem.from_dict(eqpr_result["item"])
+        cars = CandidateItem.from_dict(candidate_result["item"])
+        client = OpenAICompatibleJSONClient(
+            model_config(
+                config["scoring"],
+                usage_context={
+                    "experiment": str(config["experiment"]["name"]),
+                    "method": args.candidate_method,
+                    "contract_id": contract_id,
+                    "item_id": cars.id,
+                    "client_role": "blind_pairwise",
+                },
+            )
         )
         row = {
             "contract_id": contract_id,
+            "candidate_method": args.candidate_method,
+            "baseline_method": "eqpr",
+            "scoring_config": scoring_fingerprint,
+            "scoring_config_hash": scoring_config_hash,
+            "eqpr_item_hash": eqpr_item_hash,
+            "candidate_item_hash": candidate_item_hash,
             "comparison": compare_one(
                 client,
                 contracts[contract_id],
@@ -197,6 +279,7 @@ def main() -> None:
         return row
 
     rows: list[dict[str, Any]] = []
+    failures: list[dict[str, str]] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as executor:
         futures = {
             executor.submit(run_one, contract_id): contract_id
@@ -205,7 +288,21 @@ def main() -> None:
         for index, future in enumerate(
             concurrent.futures.as_completed(futures), start=1
         ):
-            row = future.result()
+            try:
+                row = future.result()
+            except Exception as error:
+                failures.append(
+                    {
+                        "contract_id": futures[future],
+                        "error_type": type(error).__name__,
+                        "message": str(error),
+                    }
+                )
+                print(
+                    f"[{index}/{len(futures)}] {futures[future]}: failed",
+                    flush=True,
+                )
+                continue
             rows.append(row)
             print(
                 f"[{index}/{len(futures)}] {row['contract_id']}: "
@@ -226,6 +323,11 @@ def main() -> None:
             )
         )
     summary = {
+        "pairwise_protocol_version": PAIRWISE_PROTOCOL_VERSION,
+        "scoring_config_hash": scoring_config_hash,
+        "candidate_method": args.candidate_method,
+        "baseline_method": "eqpr",
+        "expected_n": len(contracts),
         "n": len(rows),
         # Pairwise ballots use the blinded display label "cars", whereas the
         # filesystem/method identifier is e.g. "cars_incumbent_anchored".
@@ -235,7 +337,23 @@ def main() -> None:
         "cars_win_rate_all": counts["cars"] / max(1, len(rows)),
         "cars_win_rate_decisive": counts["cars"]
         / max(1, counts["cars"] + counts["eqpr"]),
+        "cars_win_rate_decisive_wilson_95_ci": wilson_interval(
+            counts["cars"], counts["cars"] + counts["eqpr"]
+        ),
+        "order_consistent": sum(
+            row["comparison"]["votes"][0]["winner"]
+            == row["comparison"]["votes"][1]["winner"]
+            for row in rows
+        ),
+        "order_consistency_rate": sum(
+            row["comparison"]["votes"][0]["winner"]
+            == row["comparison"]["votes"][1]["winner"]
+            for row in rows
+        )
+        / max(1, len(rows)),
         "pairwise_cost": cost.to_dict(),
+        "failed_items": len(failures),
+        "failures": failures,
     }
     write_json(output_root / "rows.json", rows)
     write_json(output_root / "summary.json", summary)

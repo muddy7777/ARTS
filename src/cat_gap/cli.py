@@ -97,6 +97,11 @@ def main() -> None:
     )
     scoring.add_argument("--workers", type=int, default=0)
     scoring.add_argument("--resume", action="store_true")
+    scoring.add_argument(
+        "--contract-ids-file",
+        default="",
+        help="Optional newline-delimited contract ids to score.",
+    )
 
     args = parser.parse_args()
     if args.command == "validate-contract":
@@ -137,6 +142,7 @@ def main() -> None:
             args.methods,
             workers=args.workers,
             resume=args.resume,
+            contract_ids_file=args.contract_ids_file,
         )
         print(json.dumps(summary, ensure_ascii=False, indent=2))
 
@@ -740,6 +746,7 @@ def _score_development(
     *,
     workers: int,
     resume: bool,
+    contract_ids_file: str = "",
 ) -> dict[str, Any]:
     config_file = Path(config_path).resolve()
     with config_file.open("r", encoding="utf-8") as handle:
@@ -750,6 +757,24 @@ def _score_development(
     experiment = config["experiment"]
     schema = read_json(_resolve(root, config["contract"]["schema_path"]))
     contract_rows = read_jsonl(_resolve(root, experiment["contracts_path"]))
+    if contract_ids_file:
+        selected_ids = {
+            line.strip()
+            for line in Path(contract_ids_file).read_text(
+                encoding="utf-8"
+            ).splitlines()
+            if line.strip()
+        }
+        contract_rows = [
+            row for row in contract_rows if str(row["id"]) in selected_ids
+        ]
+        observed_ids = {str(row["id"]) for row in contract_rows}
+        missing_ids = sorted(selected_ids - observed_ids)
+        if missing_ids:
+            raise ValueError(
+                "Contract ids not found in experiment data: "
+                + ", ".join(missing_ids)
+            )
     contracts = {
         row["id"]: validate_contract(row, schema)
         for row in contract_rows

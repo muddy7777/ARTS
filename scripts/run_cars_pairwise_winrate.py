@@ -188,6 +188,11 @@ def main() -> None:
         help="Optional frozen output directory from which EQPR results are read.",
     )
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument(
+        "--contract-ids-file",
+        default="",
+        help="Optional newline-delimited contract ids to compare.",
+    )
     args = parser.parse_args()
 
     config = yaml.safe_load(resolve(args.config).read_text())
@@ -195,6 +200,24 @@ def main() -> None:
         row["id"]: GapContract.from_dict(row)
         for row in read_jsonl(resolve(config["experiment"]["contracts_path"]))
     }
+    if args.contract_ids_file:
+        selected_ids = {
+            line.strip()
+            for line in resolve(args.contract_ids_file).read_text(
+                encoding="utf-8"
+            ).splitlines()
+            if line.strip()
+        }
+        missing_ids = sorted(selected_ids - set(contracts))
+        if missing_ids:
+            raise ValueError(
+                "Contract ids not found in experiment data: "
+                + ", ".join(missing_ids)
+            )
+        contracts = {
+            contract_id: contracts[contract_id]
+            for contract_id in sorted(selected_ids)
+        }
     gold = {
         str(row["contract_id"]): str(row.get("gold_question", ""))
         for row in read_jsonl(resolve(config["experiment"]["gold_path"]))

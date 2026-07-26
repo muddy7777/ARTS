@@ -207,7 +207,7 @@ def _run_development(
     generation_config = _public_model_config(config["generation"])
     generation_config_hash = _dictionary_hash(generation_config)
     execution_config = {
-        "runner_protocol_version": 10,
+        "runner_protocol_version": 11,
         "method": method_name,
         "method_config": config.get(method_name, {}),
         "generation_config": generation_config,

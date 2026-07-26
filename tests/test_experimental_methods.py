@@ -123,6 +123,33 @@ def test_reflection_response_inherits_invariant_identity_fields() -> None:
     assert child.contract_id == parent.contract_id
 
 
+def test_reflection_response_inherits_omitted_unchanged_fields() -> None:
+    parent = _item_from_response(candidate_with_thought("父节点思路"))
+    child = _item_from_response(
+        {
+            "answer": parent.answer,
+            "options": {"D": "更新后的干扰项"},
+            "question_design_thought": "子节点思路",
+        },
+        parent=parent,
+    )
+
+    assert child.stem == parent.stem
+    assert child.rationale == parent.rationale
+    assert child.options["A"] == parent.options["A"]
+    assert child.options["D"] == "更新后的干扰项"
+    assert child.metadata["thought"] == "子节点思路"
+
+
+def test_root_response_still_requires_complete_item() -> None:
+    try:
+        _item_from_response({"answer": "A"})
+    except KeyError as error:
+        assert str(error) in {"'id'", "'contract_id'", "'stem'", "'rationale'"}
+    else:
+        raise AssertionError("Incomplete root generation must remain invalid")
+
+
 def test_reflection_response_accepts_lossless_question_nesting() -> None:
     parent = _item_from_response(candidate())
     nested = reflected_candidate()

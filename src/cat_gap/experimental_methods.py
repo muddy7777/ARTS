@@ -50,19 +50,39 @@ def _item_from_response(
     ).strip()
     if isinstance(nested, dict) and isinstance(payload.get("metadata"), dict):
         data.setdefault("metadata", dict(payload["metadata"]))
-    # Identity is invariant across a reflection edge. Models sometimes omit
-    # these bookkeeping fields even when the prompt requests the full schema;
-    # inheriting them is lossless and avoids treating an otherwise valid
-    # question revision as malformed.
+    # A reflection edge may return only changed fields even when the prompt
+    # requests the full schema. Missing fields mean "unchanged from parent";
+    # explicit values, including null formal evidence, still take precedence.
+    # Root generation remains strict because it has no parent to inherit from.
     if parent is not None:
-        data.setdefault("id", parent.id)
-        data.setdefault("contract_id", parent.contract_id)
+        parent_data = parent.to_dict()
+        for field_name in (
+            "stem",
+            "answer",
+            "rationale",
+            "formal_representation",
+        ):
+            data.setdefault(field_name, parent_data[field_name])
+        data["options"] = {
+            **parent.options,
+            **dict(data.get("options") or {}),
+        }
+        data["declared_attributes"] = {
+            **parent.declared_attributes,
+            **dict(data.get("declared_attributes") or {}),
+        }
+        data["metadata"] = {
+            **parent.metadata,
+            **dict(data.get("metadata") or {}),
+        }
+        data["id"] = parent.id
+        data["contract_id"] = parent.contract_id
     if item_id is not None:
         data.setdefault("id", item_id)
     if contract_id is not None:
         data.setdefault("contract_id", contract_id)
     item = CandidateItem.from_dict(data)
-    if thought and not str(item.metadata.get("thought", "")).strip():
+    if thought:
         item.metadata["thought"] = thought
     return item
 

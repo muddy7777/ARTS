@@ -18,7 +18,8 @@ from cat_gap.models import CandidateItem, GapContract, UsageCost
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PAIRWISE_PROTOCOL_VERSION = 2
+PAIRWISE_PROTOCOL_VERSION = 3
+PAIRWISE_CONTRACT_ONLY_PROTOCOL_VERSION = 4
 
 
 def resolve(path: str) -> Path:
@@ -90,7 +91,7 @@ def pairwise_messages(
     contract: GapContract,
     first: CandidateItem,
     second: CandidateItem,
-    reference_question: str,
+    reference_question: str | None,
 ) -> list[dict[str, str]]:
     objective = {
         "target_knowledge": list(
@@ -103,6 +104,26 @@ def pairwise_messages(
         "context": contract.context_constraints.get("required_context", ""),
         "target_population": contract.target_population,
     }
+    if reference_question is None:
+        comparison_instruction = """
+比较 A 与 B 在同一教育目标下哪一道更适合准入。先独立复算，再比较：数学正确性、
+答案与解析一致性、目标知识实际使用、认知层级、干扰项、完整清晰度。若一题存在
+明确数学错误或目标知识不对齐，不能选它。若没有可靠优势，输出 tie。不得因篇幅、
+位置、标签或对某种常见题型的熟悉程度产生偏好。
+"""
+        reference_block = ""
+    else:
+        comparison_instruction = """
+比较 A 与 B 在同一教育目标下哪一道更适合准入。先独立复算，再比较：数学正确性、
+答案与解析一致性、目标知识实际使用、认知层级、干扰项、完整清晰度、与参考题的
+近重复。若一题存在明确数学错误、目标知识不对齐或近重复，不能选它。若没有可靠
+优势，输出 tie。不得因篇幅、位置或标签偏好。
+"""
+        reference_block = f"""
+<reference_question>
+{reference_question}
+</reference_question>
+"""
     return [
         {
             "role": "system",
@@ -114,17 +135,12 @@ def pairwise_messages(
         {
             "role": "user",
             "content": f"""
-比较 A 与 B 在同一教育目标下哪一道更适合准入。先独立复算，再比较：数学正确性、
-答案与解析一致性、目标知识实际使用、认知层级、干扰项、完整清晰度、与参考题的
-近重复。若一题存在明确数学错误、目标知识不对齐或近重复，不能选它。若没有可靠
-优势，输出 tie。不得因篇幅、位置或标签偏好。
+{comparison_instruction}
 
 <objective_json>
 {json.dumps(objective, ensure_ascii=False, indent=2)}
 </objective_json>
-<reference_question>
-{reference_question}
-</reference_question>
+{reference_block}
 <candidate_A>
 {json.dumps(_candidate_payload(first), ensure_ascii=False, indent=2)}
 </candidate_A>
@@ -142,11 +158,17 @@ def pairwise_messages(
 def compare_one(
     client: OpenAICompatibleJSONClient,
     contract: GapContract,
-    eqpr: CandidateItem,
-    cars: CandidateItem,
-    reference_question: str,
+    baseline: CandidateItem,
+    candidate: CandidateItem,
+    reference_question: str | None,
+    *,
+    baseline_name: str,
+    candidate_name: str,
 ) -> dict[str, Any]:
-    orders = [("eqpr", eqpr, "cars", cars), ("cars", cars, "eqpr", eqpr)]
+    orders = [
+        (baseline_name, baseline, candidate_name, candidate),
+        (candidate_name, candidate, baseline_name, baseline),
+    ]
     votes: list[dict[str, Any]] = []
     usage = UsageCost()
     for first_name, first, second_name, second in orders:
@@ -181,11 +203,12 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True)
     parser.add_argument("--candidate-method", default="cars_incumbent_anchored")
+    parser.add_argument("--baseline-method", default="eqpr")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument(
         "--baseline-output-root",
         default="",
-        help="Optional frozen output directory from which EQPR results are read.",
+        help="Optional frozen output directory from which baseline results are read.",
     )
     parser.add_argument("--resume", action="store_true")
     parser.add_argument(
@@ -222,7 +245,12 @@ def main() -> None:
         str(row["contract_id"]): str(row.get("gold_question", ""))
         for row in read_jsonl(resolve(config["experiment"]["gold_path"]))
     }
-    output_root = resolve(config["outputs"]["directory"]) / "pairwise_winrate"
+    pairwise_directory = (
+        "pairwise_winrate"
+        if args.baseline_method == "eqpr"
+        else f"pairwise_winrate_vs_{args.baseline_method}"
+    )
+    output_root = resolve(config["outputs"]["directory"]) / pairwise_directory
     baseline_output_root = (
         resolve(args.baseline_output_root)
         if args.baseline_output_root
@@ -236,7 +264,7 @@ def main() -> None:
             if key not in {"env_file", "usage_ledger_path"}
         },
         "candidate_method": args.candidate_method,
-        "baseline_method": "eqpr",
+        "baseline_method": args.baseline_method,
         "order_protocol": "both_orders_unanimous_else_tie",
         "reference_policy": "gold_question_visible_to_judge_only",
     }
@@ -244,9 +272,9 @@ def main() -> None:
 
     def run_one(contract_id: str) -> dict[str, Any]:
         path = output_root / f"{contract_id}.json"
-        eqpr_result = read_json(
+        baseline_result = read_json(
             baseline_output_root
-            / "eqpr"
+            / args.baseline_method
             / contract_id
             / "result.json"
         )
@@ -256,20 +284,20 @@ def main() -> None:
             / contract_id
             / "result.json"
         )
-        eqpr_item_hash = dictionary_hash(eqpr_result["item"])
+        baseline_item_hash = dictionary_hash(baseline_result["item"])
         candidate_item_hash = dictionary_hash(candidate_result["item"])
         if args.resume and path.exists():
             existing = read_json(path)
             if (
                 existing.get("scoring_config_hash")
                 == scoring_config_hash
-                and existing.get("eqpr_item_hash") == eqpr_item_hash
+                and existing.get("baseline_item_hash") == baseline_item_hash
                 and existing.get("candidate_item_hash")
                 == candidate_item_hash
             ):
                 return existing
-        eqpr = CandidateItem.from_dict(eqpr_result["item"])
-        cars = CandidateItem.from_dict(candidate_result["item"])
+        baseline = CandidateItem.from_dict(baseline_result["item"])
+        candidate = CandidateItem.from_dict(candidate_result["item"])
         client = OpenAICompatibleJSONClient(
             model_config(
                 config["scoring"],
@@ -277,7 +305,7 @@ def main() -> None:
                     "experiment": str(config["experiment"]["name"]),
                     "method": args.candidate_method,
                     "contract_id": contract_id,
-                    "item_id": cars.id,
+                    "item_id": candidate.id,
                     "client_role": "blind_pairwise",
                 },
             )
@@ -285,17 +313,19 @@ def main() -> None:
         row = {
             "contract_id": contract_id,
             "candidate_method": args.candidate_method,
-            "baseline_method": "eqpr",
+            "baseline_method": args.baseline_method,
             "scoring_config": scoring_fingerprint,
             "scoring_config_hash": scoring_config_hash,
-            "eqpr_item_hash": eqpr_item_hash,
+            "baseline_item_hash": baseline_item_hash,
             "candidate_item_hash": candidate_item_hash,
             "comparison": compare_one(
                 client,
                 contracts[contract_id],
-                eqpr,
-                cars,
+                baseline,
+                candidate,
                 gold.get(contract_id, ""),
+                baseline_name=args.baseline_method,
+                candidate_name="cars",
             ),
         }
         write_json(path, row)
@@ -349,19 +379,23 @@ def main() -> None:
         "pairwise_protocol_version": PAIRWISE_PROTOCOL_VERSION,
         "scoring_config_hash": scoring_config_hash,
         "candidate_method": args.candidate_method,
-        "baseline_method": "eqpr",
+        "baseline_method": args.baseline_method,
         "expected_n": len(contracts),
         "n": len(rows),
         # Pairwise ballots use the blinded display label "cars", whereas the
         # filesystem/method identifier is e.g. "cars_incumbent_anchored".
         "cars_wins": counts["cars"],
-        "eqpr_wins": counts["eqpr"],
+        "baseline_wins": counts[args.baseline_method],
+        "eqpr_wins": (
+            counts["eqpr"] if args.baseline_method == "eqpr" else 0
+        ),
         "ties": counts["tie"],
         "cars_win_rate_all": counts["cars"] / max(1, len(rows)),
         "cars_win_rate_decisive": counts["cars"]
-        / max(1, counts["cars"] + counts["eqpr"]),
+        / max(1, counts["cars"] + counts[args.baseline_method]),
         "cars_win_rate_decisive_wilson_95_ci": wilson_interval(
-            counts["cars"], counts["cars"] + counts["eqpr"]
+            counts["cars"],
+            counts["cars"] + counts[args.baseline_method],
         ),
         "order_consistent": sum(
             row["comparison"]["votes"][0]["winner"]

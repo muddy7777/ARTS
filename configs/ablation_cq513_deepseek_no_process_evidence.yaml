@@ -1,0 +1,85 @@
+experiment:
+  name: ablation_cq513_deepseek_no_process_evidence_v1
+  purpose: one-factor-cars-ablation-no_process_evidence
+  seed: 20260726
+  parallel_workers: 2
+  dataset_split: mixed-development-plus-held-out
+  analysis_role: descriptive-ablation
+  sample_manifest: data/manifests/edumath_cq513_mixed_v1.json
+  contracts_path: data/processed/edumath_cq513_mixed_contracts.jsonl
+  gold_path: data/processed/edumath_cq513_mixed_gold.jsonl
+  ablation_variant: no_process_evidence
+  ablation_overrides:
+    use_structured_process_evidence: false
+    material_risk_penalty: 0.0
+    unmet_target_penalty: 0.0
+    setwise_repeat_on_material_risk: false
+contract:
+  schema_path: configs/contract.schema.v1.json
+generation:
+  protocol: deepseekv4flash_non_thinking_v1
+  provider: openai_compatible
+  env_file: .env
+  base_url: https://api.deepseek.com
+  api_key_env: deepseek_api_key
+  model: deepseek-v4-flash
+  temperature: 0.2
+  max_tokens: 10000
+  max_json_retries: 2
+  repair_max_tokens: 4000
+  timeout_seconds: 180
+  max_request_retries: 3
+  request_retry_backoff_seconds: 2
+  usage_ledger_path: outputs/ablation_cq513_deepseek_no_process_evidence_v1/generation_usage.jsonl
+  extra_body:
+    thinking:
+      type: disabled
+methods:
+- cars_incumbent_anchored
+cars_incumbent_anchored:
+  protocol: progressive_widening_v2_explicit_target_coverage
+  iterations: 8
+  depth_limit: 3
+  branch_width: 2
+  progressive_widening: true
+  progressive_widening_k: 1.0
+  progressive_widening_alpha: 0.5
+  max_children_per_node: 4
+  max_duplicate_attempts: 0
+  use_typed_actions: true
+  use_structured_process_evidence: false
+  exploration_weight: 2.5
+  cost_penalty: 0.0001
+  deterministic_failure_penalty: 4.0
+  material_risk_penalty: 0.0
+  unmet_target_penalty: 0.0
+  score_threshold: 100.0
+  min_utility_gain: 0.1
+  no_gain_patience: 2
+  enforce_contract_call_budget: false
+  enforce_contract_token_budget: false
+  enforce_contract_latency_budget: false
+  max_immediate_patch_rounds: 2
+  setwise_repeats: 2
+  setwise_adaptive_repeat: true
+  setwise_min_winner_confidence: 0.8
+  setwise_repeat_on_material_risk: false
+  setwise_tie_break_repeat: true
+  min_consensus_agreement: 0.6666666667
+scoring:
+  protocol: eqpr_critic_0_to_10_no_gold
+  provider: openai_compatible
+  env_file: .env
+  base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+  api_key_env: aliyun_api_key
+  model: qwen3.7-plus-2026-05-26
+  temperature: 0.0
+  max_tokens: 2400
+  timeout_seconds: 180
+  max_request_retries: 3
+  request_retry_backoff_seconds: 2
+  usage_ledger_path: outputs/ablation_cq513_deepseek_no_process_evidence_v1/audit_usage.jsonl
+  extra_body:
+    enable_thinking: false
+outputs:
+  directory: outputs/ablation_cq513_deepseek_no_process_evidence_v1

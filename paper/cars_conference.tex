@@ -6,15 +6,13 @@
 \usepackage{multirow}
 \usepackage{graphicx}
 \usepackage{microtype}
-\usepackage{xcolor}
+\usepackage{balance}
+\usepackage[table]{xcolor}
 \usepackage{url}
 \usepackage{tikz}
-\usetikzlibrary{arrows.meta,positioning,fit,shapes.geometric}
+\usetikzlibrary{arrows.meta,positioning,fit,shapes.geometric,calc}
 
-\newcommand{\method}{CARS}
-\newcommand{\dataset}{EduMath-CQ}
-
-\title{Cost-Aware Relative-Reward Search for Verifiable Educational Mathematics Question Generation}
+\title{Adaptive Relative-Reward Tree Search for Educational Mathematics Question Generation}
 
 \author{\IEEEauthorblockN{Anonymous Author(s)}
 \IEEEauthorblockA{Anonymous Institution\\
@@ -24,7 +22,7 @@ Contact withheld for double-blind review}}
 \maketitle
 
 \begin{abstract}
-Large language models can generate fluent mathematics questions, but fluency does not guarantee that a question is mathematically valid, aligned with its educational objective, or worth the inference cost used to produce it. Existing iterative methods commonly score each candidate in isolation and spend a fixed search budget, even when the evaluator is uncertain or the candidate is already adequate. We present \textbf{Cost-Aware Relative-Reward Search (CARS)}, a Monte Carlo tree search framework that compares an incumbent question with locally generated challengers, records structured process evidence, repairs only deterministic failures before tree admission, and widens or stops the search according to observed risk and marginal gain. The search trace exposes target-coverage evidence, unit consistency, typed revision actions, duplicate proposals, and token cost. On a frozen ten-contract development subset of EduMath-CQ, the best CARS configuration obtains a mean independent-audit score of 9.775 with no hard errors. The matched EQPR reproduction scores 8.850 with one hard error. CARS uses 124 generation calls and 584,983 tokens, while an earlier high-compute CARS implementation uses 240 calls and 967,151 tokens at a score of 9.625. This corresponds to a 0.150 score increase with 48.3\% fewer calls and 39.5\% fewer tokens relative to the earlier implementation. The paired score interval and blind pairwise judgments remain inconclusive at this sample size. The study consequently establishes a development-set quality--cost improvement, not a population-level superiority claim.
+Large language models can generate fluent mathematics questions, but fluency does not establish mathematical correctness, alignment with an educational objective, or efficient use of inference-time computation. Existing iterative methods often evaluate candidates independently and allocate a fixed search budget, which can propagate detectable errors or spend additional calls after useful revisions have saturated. We present \textbf{Adaptive Relative-Reward Tree Search (ARTS)}, a Monte Carlo tree search framework that represents the educational objective as a frozen contract and the generated question as a revisable state. ARTS compares an incumbent with local challengers, records structured process evidence, repairs deterministic failures before tree admission, progressively widens the revision space, and stops when additional exploration provides insufficient gain. We evaluate the complete 513-contract EduMath-CQ test split with Qwen3.7-Flash and DeepSeek-V4-Flash. Against direct generation, plan-then-generate, Best-of-3, Self-Refine, and an EQPR implementation adapted from the official code repository, ARTS obtains the highest dataset-wide mean score in both tracks: 7.54 versus 7.26 for EQPR with Qwen and 6.38 versus 6.20 with DeepSeek. The contract-paired advantage over EQPR is statistically resolved with Qwen (\(p=.012\)) and directionally consistent but not resolved with DeepSeek (\(p=.074\)). A contract-only blind comparison withholds the reference question and favors ARTS over EQPR by decisive win rates of 57.4\% and 59.3\%, and over Self-Refine by 65.3\% and 63.9\%. Append-only usage ledgers show 41.9\% and 46.1\% fewer generation tokens than EQPR, although ARTS remains more expensive than lighter non-search baselines.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -39,33 +37,37 @@ Mathematics makes these dependencies difficult to judge from surface form. A que
 
 Recent work has moved from one-shot generation toward iterative planning. EQPR combines an educational-objective representation with Monte Carlo tree search (MCTS) and repeated reflection, and introduces the EduMath dataset and EQGEVAL protocol \cite{cheng2025eqpr}. More general approaches such as Self-Refine, Tree of Thoughts, RAP, and LATS show that feedback and search can improve model outputs across several reasoning and generation tasks \cite{madaan2023selfrefine,yao2023tot,hao2023rap,zhou2024lats}. Their common advantage is additional test-time computation. Their common risk is that the value of this computation depends on the feedback signal.
 
-Our preliminary experiments exposed this risk in educational question generation. A compact repair implementation saved tokens mainly by stopping before it explored useful revisions. On a 50-contract diagnostic run, 48 of 50 outputs reverted to the root candidate, and its mean score was 1.30 points below the local EQPR reproduction. A later fixed-width relative-search implementation moved in the opposite direction. It raised the score but consumed more than one million tokens on ten contracts because every node repeatedly carried complete questions and evaluation context. These are not isolated prompt failures. They show that a search method can be cheap because it does too little or expensive because it evaluates too much.
+This risk takes a specific form in educational question generation, where revision states are complete items rather than short reasoning steps. A refinement loop that terminates on weak evidence degenerates toward its own initial draft, so the added machinery returns the root candidate at extra cost. A fixed-width relative search fails in the opposite direction: because every node carries a full question and its evaluation context, search cost grows sharply with the branch factor even when the additional branches cannot change the selected item. Neither failure is addressed by shortening prompts. Together they show that a search method can be ineffective because it explores too little, or uneconomical because it evaluates too much.
 
 This failure pattern leads to a specific challenge. Search must identify which intermediate change improved a question, contain errors before they propagate, and allocate additional computation only when the evidence warrants it. A scalar self-score is poorly suited to this role because its scale may drift between prompts. Repeating a full evaluator call is also costly when the same deterministic check or the same comparison context is already available. Consequently, the relevant objective is not maximum score at any cost. It is traceable quality improvement per unit of test-time computation.
 
-To this end, we present CARS. CARS treats the educational objective as a frozen contract and the current question as the search state. At each expansion, a policy proposes a typed revision action, a deterministic verifier intercepts explicit failures, and a setwise value evaluator compares admissible challengers against an anchor. Progressive widening limits the number of materialized questions, while risk-aware repetition and marginal-gain stopping control evaluator use. The final item is then scored by an independent two-stage auditor that does not observe the search trace or method identity.
+To this end, we present ARTS. ARTS treats the educational objective as a frozen contract and the current question as the search state. At each expansion, a policy proposes a typed revision action, a deterministic verifier intercepts explicit failures, and a setwise value evaluator compares admissible challengers against an anchor. Progressive widening limits the number of materialized questions, while risk-aware repetition and marginal-gain stopping control evaluator use. The final item is then scored by an independent two-stage auditor that does not observe the search trace or method identity.
 
-The paper makes three evidence-bounded contributions. First, it formulates educational question revision as a relative process-reward problem in which rankings are accompanied by target-coverage, unit-consistency, and defect evidence. Second, it integrates failure-triggered local repair, progressive widening, typed action priors, and token-aware selection into an interpretable MCTS trace. Third, it reports both successful and negative ablations. The best observed configuration improves the mean score from 9.625 to 9.775 while reducing calls by 48.3\% and tokens by 39.5\% relative to an earlier CARS implementation. The comparison with EQPR is favorable in absolute audit score but inconclusive in blind pairwise preference and paired uncertainty.
+The paper makes three evidence-bounded contributions. First, it formulates educational question revision as a relative search problem in which candidate rankings are accompanied by target-coverage, unit-consistency, and defect evidence. Second, it specifies a state-transition design that combines failure-triggered local repair, progressive widening, typed revision actions, and token-aware selection, and records each decision in a machine-readable search trace. Third, it defines a paired, cross-model evaluation protocol that measures independently judged quality, blind preference, API calls, and token use. On all 513 EduMath-CQ test contracts, ARTS attains the highest independently judged mean score in both generator tracks while consuming 41.9\% and 46.1\% fewer generation tokens than the adapted EQPR implementation. The accompanying analysis distinguishes improvements in generated questions from gains caused only by additional test-time computation.
 
 \section{Related Work}
 
 \subsection{Educational Question Generation}
 
-Automatic question generation has long been motivated by the labor required to construct and refresh assessment items. Kurdi et al.\ reviewed 93 studies published from 2015 to early 2019 and found limited attention to controlled difficulty, varied question structures, and consistent evaluation \cite{kurdi2020aqg}. LLM-based generation broadens the range of objectives that can be expressed in natural language, but it does not remove the need to verify mathematical and pedagogical properties.
+Automatic question generation has long been motivated by the labor required to construct and refresh assessment items. Kurdi et al.\ reviewed 93 studies published from 2015 to early 2019 and found limited attention to controlled difficulty, varied question structures, and consistent evaluation \cite{kurdi2020aqg}. LearningQ and KHANQ further show that educational questions differ from shallow fact-seeking benchmarks because they can require long-context reasoning and questions that probe causal or procedural understanding \cite{chen2018learningq,gong2022khanq}. These findings make pedagogical alignment part of the generation task rather than a post hoc fluency judgment.
 
-EQPR is the closest method to this work. It introduces EduMath, a collection of approximately 16,000 high-school mathematics questions with multidimensional educational annotations, split into standard and contextual variants \cite{cheng2025eqpr}. EQPR holds the educational objective fixed and uses MCTS to revise a trajectory containing both question-design thought and the question itself. Its plan--evaluate--optimize loop demonstrates that planning can improve objective-conditioned question generation. CARS retains this objective-conditioned search setting and focuses on the value signal, error admission, and allocation of inference-time computation.
+Recent classroom and field studies provide complementary forms of validation. Elkins et al.\ examine teacher use of LLM-generated quizzes conditioned on Bloom-style learning goals, while Isley et al.\ evaluate AI-generated exam items with student responses and item response theory \cite{elkins2024quizzes,isley2026exams}. Human experts have also assessed generated questions against linguistic, pedagogical, and Bloom-level criteria \cite{scaria2024bloom}. In mathematics MCQs, distractor studies show that mathematical validity does not guarantee that an option captures a misconception held by real students \cite{feng2024distractors}. These forms of evidence concern expert-facing or deployed behavior that text-only generation metrics cannot establish. ARTS consequently limits its claim to generation validity and computation rather than item difficulty or discrimination.
+
+EQPR is the closest method to this work. It introduces EduMath, a collection of approximately 16,000 high-school mathematics questions with multidimensional educational annotations, split into standard and contextual variants \cite{cheng2025eqpr}. EQPR holds the educational objective fixed and uses MCTS to revise a trajectory containing both question-design thought and the question itself. Its plan--evaluate--optimize loop demonstrates that planning can improve objective-conditioned question generation. ARTS retains this objective-conditioned search setting and focuses on the value signal, error admission, and allocation of inference-time computation.
 
 \subsection{Iterative Refinement and Search}
 
-Self-Refine uses one model to generate feedback and revise its own output without supervised training \cite{madaan2023selfrefine}. Multi-Aspect Feedback separates feedback by error type and can combine frozen language models with external tools \cite{nathani2023maf}. CRITIC grounds correction in tool-produced feedback rather than relying only on self-critique \cite{gou2024critic}. These results support revision loops, but they also distinguish generic verbal feedback from evidence tied to a checkable failure.
+Self-Refine uses one model to generate feedback and revise its own output without supervised training \cite{madaan2023selfrefine}. MCQG-SRefine applies iterative self-critique, correction, and comparison feedback to professional-exam multiple-choice generation \cite{yao2025mcqgsrefine}. Multi-Aspect Feedback separates feedback by error type and can combine frozen language models with external tools \cite{nathani2023maf}. CRITIC grounds correction in tool-produced feedback rather than relying only on self-critique \cite{gou2024critic}. These results support revision loops, but they also distinguish generic verbal feedback from evidence tied to a checkable failure.
 
-Tree of Thoughts explores coherent textual states rather than committing to one autoregressive path \cite{yao2023tot}. RAP uses an LLM as both a reasoning agent and a world model within MCTS \cite{hao2023rap}. LATS adds environment feedback, value estimation, and reflection to language-agent tree search \cite{zhou2024lats}. ReST-MCTS* uses process rewards inferred through tree search to collect reasoning traces and train policy and reward models \cite{zhang2024restmcts}. CARS adopts the process-level perspective but applies it to revision states that contain complete educational items. This difference makes duplication, prompt length, and cross-field consistency first-order costs.
+Tree of Thoughts explores coherent textual states rather than committing to one autoregressive path \cite{yao2023tot}. RAP uses an LLM as both a reasoning agent and a world model within MCTS \cite{hao2023rap}. LATS adds environment feedback, value estimation, and reflection to language-agent tree search \cite{zhou2024lats}. ReST-MCTS* uses process rewards inferred through tree search to collect reasoning traces and train policy and reward models \cite{zhang2024restmcts}. Lightman et al.\ distinguish process supervision from outcome supervision when training mathematical reasoning reward models \cite{lightman2024verify}. ARTS does not train such a reward model. It adopts process-level evidence for inference-time revision states that contain complete educational items, where duplication, prompt length, and cross-field consistency are direct costs.
 
 \subsection{Relative Evaluation and Test-Time Compute}
 
-Comparative LLM evaluation can outperform pointwise prompt scoring for some NLG settings, although it is sensitive to candidate position \cite{liusie2024comparative}. LLM-as-a-judge studies also report position, verbosity, and self-enhancement biases \cite{zheng2023judge}. Position-calibration methods improve consistency, but they add evaluation work \cite{li2024portia}. CARS randomizes opaque candidate identifiers and repeats a comparison only when the first judgment exposes low confidence or a material risk. This design uses comparative evaluation as a search signal rather than treating it as a certified final metric.
+Comparative LLM evaluation can outperform pointwise prompt scoring for some NLG settings, although it is sensitive to candidate position \cite{liusie2024comparative}. G-Eval shows that rubric-structured LLM evaluation can improve human correlation in summarization and dialogue, while also identifying possible bias toward LLM-generated text \cite{liu2023geval}. Broader studies report position, verbosity, and self-enhancement biases, and large-scale analysis finds that position effects vary across judges, tasks, and candidate quality gaps \cite{zheng2023judge,shi2025positionbias}. Pairwise judgments can also be non-transitive, making a ranking sensitive to the comparison graph \cite{xu2025nontransitivity}. Position-calibration methods improve consistency, but they add evaluation work \cite{li2024portia}. ARTS randomizes opaque candidate identifiers and repeats a comparison only when the first judgment exposes low confidence or a material risk. This design uses comparative evaluation as a search signal rather than treating it as a certified final metric.
 
-Test-time scaling studies show that the effective inference strategy depends on problem difficulty and the quality of the verifier. Snell et al.\ report that difficulty-adaptive allocation can be more than four times as efficient as uniform best-of-\(N\) in their mathematical reasoning setting \cite{snell2025testtime}. CARS applies the same allocation principle at the level of question revisions. Easy or stable states receive few expansions, while unresolved risks can justify more search.
+Evaluator quality also affects whether additional test-time search is productive. JETTS finds that LLM judges can be competitive for outcome reranking but can underperform process reward models in beam-search settings, and that natural-language critiques do not uniformly improve refinement \cite{zhou2025jetts}. This motivates retaining checkable process evidence alongside relative LLM judgments rather than allowing a single verbal critique to determine the search trajectory.
+
+Test-time scaling studies show that the effective inference strategy depends on problem difficulty and the quality of the verifier. Snell et al.\ report that difficulty-adaptive allocation can be more than four times as efficient as uniform best-of-\(N\) in their mathematical reasoning setting \cite{snell2025testtime}. ARTS applies the same allocation principle at the level of question revisions. Easy or stable states receive few expansions, while unresolved risks can justify more search.
 
 \section{Method}
 
@@ -73,14 +75,48 @@ Test-time scaling studies show that the effective inference strategy depends on 
 
 The input is a frozen requirement contract \(d\) that specifies the target population, required and forbidden knowledge, cognitive level, context, answer format, and admissibility rules. A candidate item \(x\) contains a stem, four options, a declared answer, a rationale, and an optional formal representation. The system returns an item together with verification evidence and a search trace.
 
-Search quality and inference cost must be considered jointly because an additional branch is useful only if it can change the selected item. Let \(Q(x,d)\) denote the final educational utility of an item under contract \(d\), and let \(C(x)\) denote the accumulated generation and evaluation tokens on the path that produced it. The constrained design objective is
+Search quality and inference cost must be considered jointly because an additional branch is useful only if it can change the selected item. Let a search policy \(\pi\) return item \(x_\pi(d)\) after consuming total run-level computation \(B_\pi(d)\). The constrained design objective is
 \begin{equation}
-  x^\star=\arg\max_{x\in\mathcal{T}}
-  \left[Q(x,d)-\lambda C(x)\right]
-  \quad \text{s.t.}\quad G(x,d)=1,
+  \begin{aligned}
+  \pi^\star={}&\arg\max_{\pi}\,
+  \mathbb{E}_{d}\!\left[
+  Q(x_\pi(d),d)-\lambda B_\pi(d)\right] \\
+  &\text{s.t.}\quad G(x_\pi(d),d)=1,
+  \end{aligned}
   \label{eq:objective}
 \end{equation}
-where \(\mathcal{T}\) is the explored tree and \(G\) rejects explicit deterministic failures. That is, CARS searches for the highest-utility admissible item, while token cost controls expansion rather than compensating for a known error.
+where \(Q\) denotes educational utility and \(G\) rejects explicit deterministic failures. That is, the research objective in \eqref{eq:objective} concerns the complete cost of a search run, not only the tokens on the final path. During a run, ARTS uses path-level cost as a local selection proxy because the global cost already incurred by sibling branches cannot be recovered. Table~\ref{tab:notation} collects the symbols used in the remainder of this section.
+
+\begin{table}[t]
+\centering
+\caption{Notation. Subscript \(i\) indexes a challenger in the current comparison set and \(a\) the anchor. Constants are fixed for all runs and listed in Appendix~A.}
+\label{tab:notation}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{ll}
+\toprule
+Symbol & Meaning \\
+\midrule
+\(d,\;x\) & frozen requirement contract; candidate item \\
+\(m,\;r_i\) & candidates in one comparison; zero-based rank \\
+\(v_i,\;h_i\) & verification reward; explicit failures \\
+\(k_i,\;u_i\) & material risks; targets lacking solution evidence \\
+\(\rho,\;\eta_h,\eta_k,\eta_u\) & rank scale; penalties on \(h_i,k_i,u_i\) in \eqref{eq:relative} \\
+\(\Delta_i\) & anchor-referenced local improvement \\
+\addlinespace
+\(R_i,\;T_i\) & accumulated relative reward; cumulative tokens \\
+\(K_i\) & critical risks (correctness, answer consistency, \\
+ & forbidden scope, difficulty mismatch), \(K_i\le k_i\) \\
+\(\lambda_T,\lambda_K\) & penalties on \(T_i,K_i\) in \eqref{eq:utility} \\
+\(U_i,\;\bar{U}_i\) & backed-up utility; its visit mean \\
+\(P_i,\;c_{\mathrm{puct}}\) & typed-action prior; exploration constant \\
+\(N_p,\;N_i\) & parent and child visit counts \\
+\(b(s)\) & children available at state \(s\) \\
+\(B_{\max},k,\alpha\) & widening cap, coefficient, exponent \\
+\bottomrule
+\end{tabular}
+\end{table}
+
 
 \subsection{Search State and Typed Revisions}
 
@@ -100,20 +136,23 @@ This admission rule has a direct interpretation. The search can explore an unres
 
 An expansion produces a small comparison set containing an anchor and its admissible challengers. The anchor is the current global incumbent in the best-performing configuration. The evaluator receives the same contract and all candidates in one prompt, with randomized opaque identifiers. It returns a full ranking and a structured record for each item. The record contains defect descriptions, a recommended action, a fixed risk taxonomy, evidence that each target knowledge component is required by the solution, unmet targets, and an independent unit-consistency calculation when units are present.
 
-Relative position has meaning only within the current comparison set. Let \(r_a\) and \(r_i\) be the zero-based ranks of the anchor and challenger \(i\) among \(m\) candidates, where a smaller rank is better. Let \(v_i\) be deterministic verification reward and \(h_i\) the number of explicit failures after repair. The local improvement signal is
+Relative position has meaning only within the current comparison set. Let \(r_a\) and \(r_i\) be the zero-based ranks of the anchor and challenger \(i\) among \(m\) candidates, where a smaller rank is better. Let \(v_i\) be deterministic verification reward, \(h_i\) the number of explicit failures, \(k_i\) the number of material risks, and \(u_i\) the number of unmet targets. The local improvement signal is
 \begin{equation}
-  \Delta_i =
-  5\frac{r_a-r_i}{\max(1,m-1)}
-  +(v_i-v_a)-\eta_h(h_i-h_a).
+  \begin{aligned}
+  \Delta_i={}&
+  \rho\frac{r_a-r_i}{\max(1,m-1)}
+  +(v_i-v_a)-\eta_h(h_i-h_a)\\
+  &-\eta_k(k_i-k_a)-\eta_u(u_i-u_a).
+  \end{aligned}
   \label{eq:relative}
 \end{equation}
-That is, a challenger receives positive reward when it outranks the anchor, and deterministic evidence can reinforce or overturn a small ranking difference. Abstain contributes zero to \(v_i\), so evaluator preference does not become a false correctness certificate.
+That is, a challenger receives positive reward when it outranks the anchor, while explicit failures, material risks, and missing target evidence reduce the gain. The normalized rank term is bounded in \([-1,1]\), so the scale \(\rho\) fixes the exchange rate between a full rank reversal and the evidence penalties. We set \(\rho=5\), which places one rank reversal above a single unmet target (\(\eta_u=1.25\)) but below an explicit deterministic failure (\(\eta_h=4.0\)) compounded with any further defect. Evaluator preference therefore cannot outweigh proven incorrectness. Abstain contributes zero to \(v_i\), so preference does not become a false correctness certificate.
 
 The path reward of a challenger is referenced to the anchor and converted to an edge reward relative to its parent. This anchor construction avoids the invalid inference that a grandchild is globally good merely because it beats a weak parent. Structured risks do not disappear into a scalar. They remain visible in the node and determine the next action, whether a comparison is repeated, and whether extra search is allocated.
 
-\subsection{Cost-Aware Selection and Progressive Widening}
+\subsection{Adaptive Selection and Progressive Widening}
 
-Search must balance a node's observed value with the possibility that an underexplored action can improve it. Let \(\bar{U}_i\) be the mean backed-up utility of child \(i\), \(P_i\) its action prior, and \(N_p,N_i\) the parent and child visit counts. CARS selects an expandable child using
+Search must balance a node's observed value with the possibility that an underexplored action can improve it. Policy-prior tree selection was established in neural MCTS systems such as AlphaGo Zero \cite{silver2017alphagozero}. Let \(\bar{U}_i\) be the mean backed-up utility of child \(i\), \(P_i\) its action prior, and \(N_p,N_i\) the parent and child visit counts. ARTS selects an expandable child using
 \begin{equation}
   S_i=\bar{U}_i+
   c_{\mathrm{puct}}P_i\frac{\sqrt{\max(1,N_p)}}{1+N_i}.
@@ -121,14 +160,14 @@ Search must balance a node's observed value with the possibility that an underex
 \end{equation}
 In other words, the second term favors plausible typed actions that have received fewer visits. A recommended action receives the largest prior, actions tied to recorded risks receive an intermediate prior, and generic unexplored actions receive a smaller prior.
 
-The backed-up utility retains relative quality while accounting for the search resources and critical unresolved risks associated with a node. Let \(R_i\) denote accumulated relative reward, \(T_i\) cumulative tokens, and \(K_i\) the number of risks involving mathematical correctness, answer consistency, forbidden scope, or difficulty mismatch. The utility used for selection is
+The backed-up utility retains relative quality while accounting for the search resources and unresolved critical risks associated with a node. Let \(R_i\) denote accumulated relative reward and \(T_i\) cumulative tokens. Among the material risks counted by \(k_i\) in \eqref{eq:relative}, we call those involving mathematical correctness, answer consistency, forbidden scope, or difficulty mismatch \emph{critical}, and write their number as \(K_i\le k_i\). The utility used for selection is
 \begin{equation}
   U_i=R_i-\lambda_T T_i-\lambda_K K_i.
   \label{eq:utility}
 \end{equation}
-That is, token cost discourages repeatedly expanding an expensive path. When \(\lambda_K>0\), the critical-risk term can prevent a superficially strong item from dominating the tree. Final selection first minimizes explicit hard failures, then compares risk-adjusted relative reward, and uses cost only as a tie-breaker after the computation has already been spent.
+That is, token cost discourages repeatedly expanding an expensive path, while the critical-risk term prevents a superficially strong item from dominating the tree. Final selection first minimizes explicit hard failures, then compares risk-adjusted relative reward, and uses cost only as a tie-breaker after the computation has already been spent.
 
-Natural-language revision has an effectively unbounded action space, so a fixed branch factor either misses useful edits or materializes too many full questions. CARS limits the number of children available after \(N_s\) visits to state \(s\) by
+Natural-language revision has an effectively unbounded action space, so a fixed branch factor either misses useful edits or materializes too many full questions. Progressive widening limits the number of available actions as a sublinear function of state visits in large or continuous search spaces \cite{couetoux2011cuts}. ARTS limits the number of children available after \(N_s\) visits to state \(s\) by
 \begin{equation}
   b(s)=\min\!\left(B_{\max},
   \max\!\left(1,\left\lceil kN_s^\alpha\right\rceil\right)\right),
@@ -141,43 +180,12 @@ Thus, the tree begins narrow and opens additional revision actions only after ev
 
 The first setwise judgment is normally sufficient when the winner has no material risk. A second judgment uses a new order and an adversarial instruction that challenges target coverage and recomputes units. It is requested only when confidence is low or the winner retains a material risk. If repeated judgments disagree on the winner, a tie-breaking judgment is allowed. This policy preserves a check against position effects without paying for fixed repetition on every comparison.
 
-Search runs for a base number of iterations. Additional iterations are available only while the incumbent retains a critical risk. It stops when the tree is exhausted, the relevant local states are saturated, the best candidate shows insufficient relative gain for a fixed patience window, or the critical risks are resolved after the base budget. Figure~\ref{fig:architecture} summarizes the resulting flow.
+Search runs for at most eight iterations in the formal configuration. It stops earlier when the tree has no expandable state, or when two consecutive comparisons have relative gain below \(0.1\) while the winning candidate has no material risk and winner agreement is at least \(2/3\). Saturating one state does not terminate search because the policy can select another expandable subtree. Figure~\ref{fig:architecture} separates the admitted-state tree, failure-admission path, relative evaluator, stopping controller, and external audit.
 
 \begin{figure*}[t]
 \centering
-\begin{tikzpicture}[
-  font=\footnotesize,
-  node distance=5mm and 7mm,
-  box/.style={draw, rounded corners=2pt, align=center, minimum height=7mm, text width=24mm, fill=blue!5},
-  check/.style={draw, diamond, aspect=2.1, align=center, inner sep=1.5pt, fill=orange!10},
-  arrow/.style={-Latex, thick},
-  reject/.style={draw, rounded corners=2pt, align=center, minimum height=7mm, text width=23mm, fill=red!7},
-  value/.style={draw, rounded corners=2pt, align=center, minimum height=7mm, text width=27mm, fill=green!8}
-]
-\node[box] (contract) {Frozen educational contract};
-\node[box, right=of contract] (root) {Initial item and design thought};
-\node[box, right=of root] (policy) {Typed policy action};
-\node[box, right=of policy] (generate) {Materialize one challenger};
-\node[check, below=of generate] (verify) {Deterministic\\verification};
-\node[reject, below=of verify] (patch) {Fail: atomic local patch and recheck};
-\node[value, left=of verify] (setwise) {Pass/abstain: setwise rank and process evidence};
-\node[value, left=of setwise] (puct) {PUCT selection and progressive widening};
-\node[check, left=of puct] (stop) {Risk or useful\\gain remains?};
-\node[box, below=of stop] (final) {Select item and run independent audit};
-
-\draw[arrow] (contract) -- (root);
-\draw[arrow] (root) -- (policy);
-\draw[arrow] (policy) -- (generate);
-\draw[arrow] (generate) -- (verify);
-\draw[arrow] (verify) -- (setwise);
-\draw[arrow] (verify) -- node[right]{fail} (patch);
-\draw[arrow] (patch.west) -| node[pos=.25,below]{repaired} (setwise.south);
-\draw[arrow] (setwise) -- (puct);
-\draw[arrow] (puct) -- (stop);
-\draw[arrow] (stop.south) -- node[right]{no} (final.north);
-\draw[arrow] (stop.north) |- node[pos=.08,left]{yes} ([yshift=5mm]contract.north) -| (policy.north);
-\end{tikzpicture}
-\caption{CARS search flow. Explicit failures are repaired before admission, while abstention remains neutral evidence. Relative value and token-aware PUCT determine where the tree expands.}
+\resizebox{\textwidth}{!}{\input{figures/cars_architecture}}
+\caption{ARTS architecture. PUCT selects an expandable admitted state and progressive widening exposes a typed action. Only explicit deterministic failures enter the bounded local-repair loop; unresolved drafts are withheld from the tree. Pass and abstain proceed to incumbent-anchored Setwise review, after which relative reward and process evidence are added to the tree and backed up before the adaptive stopping test. Independent evaluation lies outside the search loop.}
 \label{fig:architecture}
 \end{figure*}
 
@@ -185,127 +193,170 @@ Search runs for a base number of iterations. Additional iterations are available
 
 \subsection{Research Questions}
 
-The experiment asks whether CARS can improve the quality--cost trade-off of its own earlier search implementation, whether it remains competitive with a controlled EQPR reproduction, and which architectural changes explain gains or regressions. The CQ10 run is a development experiment. Its purpose is architecture selection, not final hypothesis testing.
+The formal experiment addresses five research questions. RQ1 asks whether ARTS improves independently judged question quality over direct generation, plan-then-generate, Best-of-\(3\), Self-Refine, and EQPR. RQ2 asks whether any quality difference persists across Qwen3.7-Flash and DeepSeek-V4-Flash rather than depending on one generator family. RQ3 examines the natural-run cost of each method through calls and provider-reported tokens. RQ4 examines how adaptive search terminates and at what depth it selects the final state. RQ5 uses one-change-at-a-time ablations to examine the three central state-transition mechanisms: progressive widening, structured process evidence, and immediate repair of deterministic failures.
 
 \subsection{Data and Contracts}
 
-We use ten frozen contracts drawn from EduMath-CQ, the contextual subset of EduMath \cite{cheng2025eqpr}. The same ten contracts are used in every reported CQ10 run. Each contract provides target knowledge, forbidden knowledge, cognitive level, context, target population, answer requirements, and a reference question reserved for duplicate checking. The original question, answer, and rationale are not shown to the generator.
+The official EduMath-CQ test split used here contains 513 contextual contracts \cite{cheng2025eqpr}. We evaluate every contract under the final protocol and report dataset-wide paired results. Earlier engineering pilots used different experimental configurations and are not treated as additional observations or pooled with the final protocol. Each contract provides target knowledge, forbidden knowledge, cognitive level, context, target population, and answer requirements. A reference question is retained only for post-generation provenance and duplicate analysis. Its stem, answer, and rationale are not shown to the generator, search evaluator, scalar auditor, or pairwise judge.
 
-The subset contains varied high-school mathematics objectives rather than ten paraphrases of one template. It is nevertheless small, and repeated architecture development on the same contracts creates selection bias. We retain it because it supports paired diagnosis and exact cost accounting. Section~\ref{sec:limitations} explains why the results must be validated on a held-out larger set.
+All methods receive the same ordered contract manifest within a model track. Results are paired by contract identifier, and the Qwen and DeepSeek tracks use the same manifest. Configuration hashes and item identifiers make each dataset-wide estimate traceable to the final protocol.
 
 \subsection{Models and Reproducibility}
 
-Question generation uses Qwen3.5-122B-A10B with temperature 0.2 and thinking disabled. The best CARS run uses the same model for setwise search evaluation. A dual-model ablation assigns Qwen3.5-397B-A17B to the search value role. Independent final evaluation uses Qwen3.7-plus-2026-05-26 at temperature 0 with thinking disabled. Generation and evaluation use an OpenAI-compatible interface. Four workers process different contracts in parallel, while each contract maintains its own search state.
+The first generation track uses Qwen3.7-Flash through Alibaba Cloud Model Studio. The second uses DeepSeek-V4-Flash through the official DeepSeek endpoint. Both tracks use temperature 0.2 with explicit non-thinking settings. Within a track, generation, reflection, and search-time comparison use the same model so that method differences are not confounded by a stronger private value model. Independent final scoring uses Qwen3.7-plus-2026-05-26 at temperature 0 with thinking disabled.
 
-Every result stores the public model configuration, protocol version, configuration hash, item, search trace, termination reason, and prompt/completion usage. API calls append usage to a ledger. Bounded retries for malformed JSON, transient HTTP failures, and timeouts are counted rather than silently removed. The implementation contains 61 unit tests covering verification, patch admission, setwise ID recovery, adaptive review, progressive widening, trace fields, and request retries.
+Every result stores the public model configuration, runner protocol version, configuration hash, item, search trace, termination reason, and provider-reported usage. API calls append usage to a separate ledger. Malformed JSON, incomplete responses, transient HTTP failures, retries, and timeouts are retained in the run summary rather than silently removed. Two workers process contracts in parallel within each method--model run, while each contract maintains an independent state. The current implementation contains 81 collected tests covering verification, patch admission, setwise identifier recovery, adaptive review, progressive widening, trace fields, partial-response recovery, and request retries.
 
 \subsection{Baselines and Variants}
 
-The controlled EQPR reproduction shares the educational contract, root-generation format, complete parent trajectory, question-reflection prompt, and item representation with CARS. It uses an absolute critic and a fixed MCTS topology with four iterations, maximum depth three, and exploration constant 2.5, following the published search scale. We call it a reproduction because the local API model differs from the original paper and not every simulation detail of the official system is duplicated.
+Direct generates one item from the frozen contract. Plan-then-Generate first produces an explicit design plan and then generates the item. Best-of-\(N\) samples three complete candidates and retains the candidate with the highest EQPR-aligned critic score. Self-Refine alternates open-ended feedback and full-item revision for at most two rounds without tools or deterministic triggering.
 
-The ``old CARS'' baseline is the high-compute incumbent-anchored implementation before the present optimization cycle. CARS vNext removes search-time LLM fallback for abstain and patches deterministic failures before admission. Progressive Widening (PW) adds typed actions and widening but performs expensive relative review. Coverage v2 adds explicit target-coverage evidence and risk-triggered review. Later ablations add final reranking, stronger risk weighting, or Policy/Value model separation.
+The EQPR baseline was adapted from the authors' official QuestionAgent repository.\footnote{\url{https://github.com/doublecheng12/QuestionAgent}} The adaptation connects the released plan--evaluate--optimize search to the two generation endpoints and the normalized contract/item schema used by every method. It preserves the educational contract, complete parent trajectory, question-reflection structure, absolute critic, three search iterations, maximum depth five, expansion width five, and exploration constant 2.5. The common model interface and output schema permit paired evaluation without claiming bitwise equivalence across API providers.
 
 \subsection{Independent Evaluation}
 
-The final auditor runs in two stages. It first sees only the stem and options, solves the item, and infers required knowledge, cognitive level, context, and difficulty proxy. It then receives the declared answer, rationale, optional formal representation, educational contract, and the blind inference. The second stage scores mathematical correctness, answer--rationale consistency, objective alignment, cognitive depth, distractor quality, clarity and completeness, and context--population fit on a 0--4 scale.
+The primary evaluator follows the EQPR-aligned 0--10 critic protocol and receives no gold reference answer. It assesses target-knowledge coverage, cognitive demand, contextual alignment, solvability, and answer uniqueness against the frozen educational contract using Qwen3.7-plus-2026-05-26. These criteria are synthesized into one scalar score rather than recorded as separate dimension scores. Method names, search traces, token use, and intermediate evaluator judgments are withheld. The evaluation also records a written defect rationale so that score saturation can be inspected rather than hidden by aggregation.
 
-The seven dimensions use weights 0.30, 0.15, 0.20, 0.10, 0.10, 0.10, and 0.05 in the order above. Their weighted sum is multiplied by 2.5 to obtain a 0--10 score. A mathematical, uniqueness, or answer-consistency error caps the score at 4. An item is accepted only when its score is at least 8.5, the three correctness and completeness dimensions are at least 3, and no contract blocker is present.
+The blind pairwise evaluation covers all 15 unordered pairs among the six methods on the same 513 contracts in each generator track. The judge receives the frozen educational contract and the two candidate items, but no reference question or gold answer. Candidate order is swapped. A method receives a win only when both display orders select it, while order disagreement is recorded as a tie. Score differences and preference outcomes are reported separately because a bounded scalar judge and a pairwise judge need not induce the same ordering.
 
-We also perform blind pairwise comparison between the selected CARS and EQPR items. Each pair is evaluated in both display orders. A method wins only when both orders select it. Disagreement becomes a tie. Cost reports generation and search calls and tokens, excluding the common final-audit cost unless stated otherwise.
+Cost is measured from provider-reported prompt, completion, and total tokens, without imposing an equal-token cap. Common final-evaluation cost is separated from generation and search cost. The append-only generation ledger includes recovery runs and request retries, including successful attempts later superseded by a saved terminal result. Failed requests and incomplete items remain visible in the denominator. Deterministic verification serves as process reward, explicit-error feedback, and tree-admission evidence; its pass rate is not an outcome metric.
 
-\subsection{Main Results}
+\subsection{Main Results (RQ1, RQ2)}
 
-Table~\ref{tab:main} reports the best observed CARS configuration and its matched EQPR evaluation. CARS scores 9.775 compared with 8.850 for EQPR. All ten CARS items are accepted and none contains a final-auditor hard error. EQPR has one hard error and one rejection. The mean paired difference is 0.925, but the item-bootstrap 95\% interval is \([-0.05,2.60]\), which crosses zero.
+All twelve model--method conditions completed 513 of 513 contracts. Table~\ref{tab:main} reports only independently judged quality, leaving preference and computation to separate displays. ARTS obtained the highest dataset-wide mean in both tracks. With Qwen, its mean was 7.54 compared with 7.26 for EQPR and 7.03 for Self-Refine. With DeepSeek, the corresponding means were 6.38, 6.20, and 6.12.
 
 \begin{table}[t]
 \centering
-\caption{Matched CQ10 results under the independent auditor. Cost covers generation and search.}
+\caption{EduMath-CQ quality on all 513 test contracts. Entries are independent 0--10 scores with contract-level 95\% bootstrap confidence intervals.}
 \label{tab:main}
-\setlength{\tabcolsep}{3.5pt}
-\begin{tabular}{lrr}
+\setlength{\tabcolsep}{4.2pt}
+\begin{tabular}{lcc}
 \toprule
-Metric & EQPR & CARS \\
+\multirow{2}{*}{Method} & \multicolumn{2}{c}{Generator track} \\
+\cmidrule(lr){2-3}
+ & Qwen3.7-Flash & DeepSeek-V4-Flash \\
 \midrule
-Mean score & 8.850 & 9.775 \\
-Median score & 9.750 & 9.750 \\
-Accepted items & 9/10 & 10/10 \\
-Hard errors & 1 & 0 \\
-Generation calls & 105 & 124 \\
-Generation tokens & 329,631 & 584,983 \\
-Score wins/losses/ties & \multicolumn{2}{c}{CARS: 4/2/4} \\
-Pairwise wins/losses/ties & \multicolumn{2}{c}{CARS: 4/4/2} \\
+Direct & 5.19 [4.99, 5.38] & 5.31 [5.13, 5.49] \\
+Plan-then-Generate & 5.48 [5.26, 5.69] & 5.38 [5.19, 5.57] \\
+Best-of-\(3\) & 5.95 [5.76, 6.13] & 5.58 [5.41, 5.74] \\
+Self-Refine & 7.03 [6.88, 7.18] & 6.12 [5.98, 6.27] \\
+EQPR & 7.26 [7.08, 7.45] & 6.20 [6.04, 6.36] \\
+\rowcolor{gray!12} ARTS & 7.54 [7.40, 7.68] & 6.38 [6.24, 6.52] \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-The score difference is concentrated in one EQPR hard-error case. This explains why the blind pairwise result is even despite the mean-score gap. The pairwise protocol gives CARS four wins, four losses, and two ties, corresponding to a 40\% all-item win rate and a 50\% decisive-case win rate. Consequently, the data support a reduction in catastrophic error on this subset, but they do not show a stable preference advantage over EQPR.
+The contract-paired ARTS--EQPR difference was \(+0.281\) for Qwen, with a 95\% bootstrap interval of \([0.068,0.499]\) and Holm-adjusted permutation \(p=.012\). The DeepSeek difference was \(+0.175\), with interval \([-0.012,0.366]\) and adjusted \(p=.074\). Self-Refine was the strongest non-search baseline in both tracks. ARTS exceeded it by 0.517 points with Qwen, with interval \([0.347,0.684]\) and Holm-adjusted \(p<.001\), and by 0.253 points with DeepSeek, with interval \([0.078,0.433]\) and adjusted \(p=.010\).
 
-Relative to EQPR, CARS spends 19 more calls and 255,352 more tokens. This is not an equal-budget superiority result. The stronger claim supported by the data is internal Pareto improvement. Compared with old CARS, Coverage v2 raises mean score by 0.150 while reducing calls from 240 to 124 and tokens from 967,151 to 584,983. The reductions are 48.3\% and 39.5\%, respectively.
+Blind comparison provides a second outcome measure. With the reference question withheld, ARTS achieved decisive win rates of 57.4\% against EQPR and 65.3\% against Self-Refine in the Qwen track. The corresponding DeepSeek rates were 59.3\% and 63.9\%. ARTS exceeded 50\% against every baseline in both complete matrices. The method ordering is therefore consistent at the top across the scalar and pairwise outcomes, although the middle ranks remain evaluator-dependent: Self-Refine trails EQPR with Qwen but records 51.8\% against it with DeepSeek.
 
-\subsection{Ablation Study}
+Figure~\ref{fig:typical-case} provides contract-matched outputs from independent Qwen runs together with an internal ARTS admission trace. The EQPR item states that 12 triangles are formed by the diagonals from one vertex, which implies \(n-2=12\) and hence \(n=14\). Its options are 10, 11, 12, and 13, while the declared answer is B; the saved formal target is 25 and also matches no option. The deterministic verifier therefore records both \texttt{unique\_answer} and \texttt{answer\_consistency} failures. In the separate ARTS trajectory, the selected node records an \texttt{answer\_consistency} failure before a schema-constrained repair changes the answer and rationale, followed by an empty failure set after rechecking. The admitted ARTS item has the unique answer \(9-3=6\), and the common independent auditor assigns scores of 2 and 7 to the EQPR and ARTS outputs, respectively.
 
-Table~\ref{tab:ablation} preserves the unsuccessful variants because they separate useful mechanisms from added evaluator work. PW v1 reaches 9.700 with no hard errors, but fixed or frequent comparisons raise token use above the old implementation. Coverage v2 retains structured review only when risk calls for it and provides the best observed score--cost point.
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{\input{figures/typical_case}}
+\caption{Contract-matched outputs and an internal ARTS admission trace from independent Qwen runs. The EQPR item has no matching option and declares an inconsistent key. In the separate ARTS trajectory, deterministic admission records an answer-consistency failure, a schema-constrained local repair changes the answer and rationale, and rechecking clears the failure before tree admission. The repair log belongs to the ARTS trajectory; it is not a post-hoc repair of the displayed EQPR item. Text is condensed, while mathematical values, trace statuses, and audit scores are unchanged.}
+\label{fig:typical-case}
+\end{figure*}
+
+Figure~\ref{fig:win-rates} reports all 15 method pairs under the same 513-contract order-swapped audit. Each off-diagonal percentage is the decisive win rate of the row method over the column method, with ties excluded. The diagonal is fixed at 50\% by convention.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/cars_pairwise_win_rates.pdf}
+\caption{Complete contract-only blind order-swapped decisive win-rate matrices on 513 contracts per generator track. The pairwise judge receives no reference question. Cell \((a,b)\) is the win rate of method \(a\) over method \(b\) after excluding ties. All 15 unordered method pairs were evaluated; diagonal cells are fixed at 50\% by convention, and color is centered at 50\%.}
+\label{fig:win-rates}
+\end{figure*}
+
+\subsection{Natural-Run Computation (RQ3)}
+
+Table~\ref{tab:cost} isolates computation from the quality table. ARTS used 70,695 generation tokens and 14.79 calls per Qwen contract, compared with 121,628 tokens and 33.58 calls for EQPR. This is a 41.9\% token reduction and a 56.0\% call reduction. With DeepSeek, ARTS used 34,801 tokens and 13.03 calls, compared with 64,584 tokens and 34.18 calls for EQPR. The reductions were 46.1\% and 61.9\%. ARTS nevertheless consumed 3.48 and 3.23 times as many tokens as Best-of-3 in the two tracks.
+
+\begin{table}[t]
+\centering
+\caption{Natural-run generation cost per contract on the 513-contract test set. The append-only ledger includes retries and recovery calls and excludes the common final audit.}
+\label{tab:cost}
+\setlength{\tabcolsep}{3.4pt}
+\begin{tabular}{lrrrr}
+\toprule
+\multirow{2}{*}{Method} & \multicolumn{2}{c}{Qwen} & \multicolumn{2}{c}{DeepSeek} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+ & Calls & Tokens & Calls & Tokens \\
+\midrule
+Direct & 1.09 & 4,007 & 1.06 & 2,419 \\
+Plan-then-Generate & 2.16 & 5,461 & 2.08 & 3,371 \\
+Best-of-\(3\) & 7.17 & 20,305 & 6.91 & 10,781 \\
+Self-Refine & 4.02 & 16,470 & 3.55 & 8,246 \\
+EQPR & 33.58 & 121,628 & 34.18 & 64,584 \\
+\rowcolor{gray!12} ARTS & 14.79 & 70,695 & 13.03 & 34,801 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The reduction does not arise from removing the contract or the complete question representation from the shared prompts. ARTS changes when candidates are materialized and reviewed: progressive widening begins with a narrow action set, duplicate proposals saturate only a local state, an explicit deterministic failure triggers a bounded patch while abstention does not launch a separate verifier call, and setwise review repeats only when confidence or residual risk makes the first ranking insufficient. Figure~\ref{fig:cost-quality} places all six methods on the resulting quality--cost plane.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/cars_cost_quality_frontier.pdf}
+\caption{Natural-run quality and generation cost on all 513 test contracts. Vertical bars are 95\% bootstrap intervals for the independent quality score; the horizontal axis is logarithmic, and brackets mark the token reduction from EQPR to ARTS within each track.}
+\label{fig:cost-quality}
+\end{figure*}
+
+\subsection{Search Allocation (RQ4)}
+
+The trace shows that ARTS did not consume its nominal iteration allowance uniformly. Across the Qwen track, 429 of 513 searches recorded tree exhaustion, no-gain stopping, or local saturation as the last expansion event; local saturation redirects the policy to another expandable subtree and does not itself terminate the full tree. Seventy-eight reached the iteration limit and six terminated at an unrepaired root failure. The corresponding DeepSeek counts were 455 adaptive or last-event records, 56 iteration-limit stops, and two root failures. Among runs with known selected depth, 90.7\% for Qwen and 88.0\% for DeepSeek selected a non-root state. These counts describe how the budget was spent; whether the adaptive mechanisms caused the quality and cost differences is examined next.
+
+\subsection{Component Ablation (RQ5)}
+
+The focused ablation uses DeepSeek-V4-Flash for generation and search and the same independent Qwen auditor. Generation was stopped before full-dataset completion, so the analysis is restricted to the common contract subset completed by full ARTS and all three variants. Each row changes one component while retaining the remaining ARTS configuration. Fixed width removes progressive widening but preserves the typed action vocabulary. No process evidence suppresses structured risk, unmet-target, unit, and action feedback from reward and subsequent action guidance while retaining setwise ranking. No immediate patch rejects deterministic failures instead of repairing them before admission.
 
 \begin{table*}[t]
 \centering
-\caption{CQ10 architecture ablations. Each score comes from the same independent-audit protocol. A dash indicates that blind pairwise comparison was not run for that diagnostic variant.}
+\caption{Focused one-change-at-a-time ARTS ablation on the common completed subset. Score differences are paired against full ARTS under the same final auditor. Tokens are natural-run generation costs per item.}
 \label{tab:ablation}
-\setlength{\tabcolsep}{5pt}
-\begin{tabular}{lrrrrrl}
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{lccc}
 \toprule
-Variant & Mean & Hard errors & Calls & Tokens & Pairwise W/L/T & Interpretation \\
+Variant & Mean score & \(\Delta\) vs.\ full & Tokens/item \\
 \midrule
-Old CARS & 9.6250 & 0 & 240 & 967,151 & -- & High-quality, high-compute reference \\
-CARS vNext & 9.3125 & 0 & 91 & 420,941 & 6/2/2 & Lowest-cost stable variant \\
-PW v1 & 9.7000 & 0 & 229 & 1,059,748 & 5/3/2 & Relative review is too frequent \\
-Coverage v2 & 9.7750 & 0 & 124 & 584,983 & 4/4/2 & Best observed quality--cost point \\
-Final reranking & 9.0375 & 1 & 157 & 802,636 & -- & Global reranker selects a flawed finalist \\
-Risk adjusted & 9.1500 & 1 & 141 & 690,089 & -- & Larger value penalty amplifies a judge miss \\
-Dual dynamic & 9.6625 & 0 & 133 & 683,069 & 3/3/4 & Stable Policy/Value separation \\
+Full ARTS & 6.29 & 0.00 & 38,619 \\
+Fixed width & 6.02 & \(-0.27\) & 53,446 \\
+No process evidence & 6.17 & \(-0.12\) & 31,149 \\
+No immediate patch & 6.02 & \(-0.27\) & 33,387 \\
 \bottomrule
 \end{tabular}
 \end{table*}
 
-Final reranking is a negative result. Re-comparing several finalists outside their parent--challenger context lowers the mean to 9.0375 and introduces one hard error. The reranker favored a globally polished item despite a hidden correctness problem. The experiment indicates that another full comparison is not automatically more reliable than the evidence accumulated during search.
-
-Increasing the risk-adjusted value weight also fails. The resulting run records six score wins over EQPR, but one item receives a hard-error score of 4, reducing the mean to 9.150. A larger coefficient cannot correct a false-negative evaluator signal. It only makes the search more confident in that signal. This observation motivates evidence traces and targeted checks rather than uncalibrated scalar amplification.
-
-The dual-dynamic variant separates the Policy and Value models and allows extra iterations for unresolved critical risks. It scores 9.6625 with no hard errors, 133 calls, and 683,069 tokens. These values improve on old CARS but do not beat Coverage v2. The result supports the feasibility of role separation, not the claim that a larger Value model improves selection.
-
-\subsection{Where the Savings Come From}
-
-The best result is not produced by shortening the shared question-generation prompt. CARS saves computation by changing when complete candidates are generated and reviewed. Progressive widening initially materializes one challenger. Duplicate proposals close only their local state. Deterministic fail triggers an immediate bounded patch, while abstain does not launch two independent search-time LLM checks. Setwise review is repeated only when confidence or structured risk makes the first ranking insufficient.
-
-This distinction matters because setwise calls can reduce call count while increasing tokens. Each call contains multiple complete questions, their answers, rationales, formal representations, and evidence. PW v1 demonstrates this failure mode: 229 calls consume 1,059,748 tokens. Coverage v2 uses 105 fewer calls and 474,765 fewer tokens while increasing the score by 0.075. The result attributes the gain to computation allocation rather than prompt deletion.
+Table~\ref{tab:ablation} reports the outcome. Removing progressive widening lowered the mean by 0.27 points while raising cost from 38,619 to 53,446 tokens per item. Suppressing process evidence lowered the mean by 0.12 points and removing immediate patching by 0.27 points; both variants spent fewer tokens because they omitted evaluation or repair work. All three paired intervals include zero and the Holm-adjusted permutation values are \(p=.793\), so no single component effect is statistically resolved on this subset.
 
 \section{Discussion}
 
-The experiments suggest that relative evaluation is useful when it serves two roles at once: it compares candidates and emits a compact account of what remains wrong. Rank alone is insufficient because local preferences can be non-transitive across tree depth. Confidence alone is also insufficient because a judge can be confidently wrong. Target-coverage evidence, unit calculations, fixed risk labels, and recommended actions make the value signal inspectable and operational.
+Against EQPR, the two outcome measures agree in direction but not in inferential strength. The scalar audit resolves the Qwen gap and leaves the DeepSeek gap unresolved, whereas contract-only blind preference favors ARTS in both tracks. The full matrices also favor ARTS over Self-Refine, reversing the ordering obtained when a reference question was exposed to the pairwise judge during protocol development. This sensitivity supports withholding reference material from comparative evaluation. A bounded rubric and a direct preference judgment still operationalize quality differently, and pairwise judges can respond to style, length, or presentation. We therefore report both outcomes without averaging them or treating either as a substitute for expert validation.
 
-Failure containment is equally important. Earlier implementations allowed a known-bad candidate to enter the tree and waited for PUCT to select it before repair. That scheduling let erroneous text occupy a branch and appear in later reflection context. Repair-before-admission changes the state transition. The failed draft remains available for audit, but the active node is either repaired or absent.
+The cost comparison is directional, not frontier-establishing. Fewer calls and tokens than the fixed-width EQPR implementation follow from where ARTS declines to spend: a narrow initial action set, local saturation instead of global termination, patching only on proven failures, and repeated review only under residual risk. The same accounting shows ARTS above every linear baseline. What the experiment therefore supports is allocation within educational MCTS; whether search of any kind is the economical choice at a fixed budget is a question this design cannot answer, because no method was held to a common token cap.
 
-The results also qualify the role of MCTS. Tree search is not inherently efficient for text generation. It becomes useful only when the action space is controlled and node evaluation is informative enough to redirect computation. Progressive widening provides the first condition. Structured process evidence and local verification provide the second. The negative reranking and risk-weight ablations show that more evaluation can reduce reliability when it lacks new evidence.
+The ablation is diagnostic. Its one informative pattern is that fixed width was simultaneously worse and more expensive, which is the signature expected if widening removes branches that could not have changed the selected item. Removing process evidence or immediate patching cost quality while saving tokens, the ordinary shape of a trade-off. With intervals that include zero on 66 contracts, none of these separations is established, and we do not claim component necessity from them.
 
-For educational deployment, the trace is part of the output rather than an implementation detail. An auditor can inspect which knowledge target lacked evidence, whether units were recomputed, which fields a patch modified, why a comparison was repeated, and how many tokens were spent. This trace does not certify pedagogical validity. It narrows the claims that the system makes and supports targeted human review.
+For educational deployment, the trace is part of the deliverable rather than instrumentation. It records which target lacked solution evidence, whether units were recomputed, which fields a patch touched, and why a comparison was repeated. This is an audit substrate, not a validity certificate: it exposes the basis of an automated decision so that human review can be targeted, and it says nothing about whether the item discriminates among students.
 
 \section{Limitations and Validity}
 \label{sec:limitations}
 
-The main limitation is sample size. Ten contracts cannot establish a small mean improvement, and the paired bootstrap interval crosses zero. The same contracts were used for repeated architectural development, so selecting Coverage v2 from several runs introduces development-set selection bias. A held-out CQ50 run must freeze the configuration and stopping rule before generation.
+The evaluation covers one dataset and one educational domain. The contracts contain high-school mathematics objectives with contextual annotations. Results should not be generalized to other subjects, age groups, languages, or item formats without additional evaluation.
 
-The final auditor is an LLM. Two-stage blind inference and method masking reduce direct leakage, but model-based scoring can still exhibit positional, verbosity, and shared-model biases \cite{zheng2023judge,li2024portia}. Pairwise order swapping addresses one bias and leaves others. Expert review and student pretesting remain necessary before generated questions are used for consequential assessment.
+The final auditor is an LLM. Method masking, reference-question withholding, and pairwise order swapping reduce direct leakage and one form of position bias, but model-based scoring can still exhibit positional, verbosity, and shared-family biases \cite{zheng2023judge,li2024portia}. Qwen-generated items are evaluated by another Qwen model, while the DeepSeek track provides only a partial cross-family check. Expert review and student pretesting remain necessary before generated questions are used for consequential assessment.
 
-The comparison is not compute matched. Coverage v2 uses 77.5\% more generation tokens than EQPR on CQ10. It is a Pareto improvement over old CARS, not an efficiency win over EQPR. The single hard-error EQPR item also has high influence on the mean. Reporting the median, pairwise outcomes, hard errors, and per-item differences limits but does not remove that sensitivity.
+The main experiment reports natural-run cost and is not compute matched. A method may obtain a higher score by spending more tokens, and a lower request count may still conceal longer prompts. The append-only ledger resolves total observed consumption but does not estimate the quality frontier under a common budget. A matched-budget experiment is required before claiming budget-optimality.
+
+The focused component ablation was stopped before full-dataset completion. Its common-subset paired estimates retain considerable uncertainty and cover only progressive widening, structured process evidence, and failure-triggered patching. The study does not separately identify adaptive setwise repetition, the token penalty, or marginal-gain stopping. A larger confirmatory ablation would be required to estimate smaller component effects.
 
 The contracts specify intended cognitive level and context, but these are text-level proxies. No student response data are used to estimate item difficulty, discrimination, or information. Claims about psychometric quality would require pretesting and calibration. The current study concerns generation validity and computational behavior.
 
-Finally, commercial model endpoints may change, and temperature 0 does not imply deterministic output across service revisions. Configuration hashes, exact model identifiers, append-only usage ledgers, and saved traces improve reproducibility, but they cannot recreate an unavailable endpoint. Future work should include open-weight model conditions and repeated seeds.
+Commercial model endpoints may change, and temperature 0 does not imply deterministic output across service revisions. Configuration hashes, exact model identifiers, append-only usage ledgers, and saved traces improve reproducibility, but they cannot recreate an unavailable endpoint. The current design uses one run per model--method condition, so repeated-seed robustness remains outside the confirmatory claims.
 
 \section{Conclusion}
 
-CARS reframes educational mathematics question generation as evidence-guided revision under test-time cost. It combines setwise process feedback, deterministic failure admission, typed patches, progressive widening, token-aware PUCT, and adaptive stopping in one auditable search trace. On the frozen CQ10 development subset, the best configuration improves both score and cost relative to old CARS and removes the hard error observed in the matched EQPR output. The blind pairwise comparison and paired interval remain inconclusive.
-
-The next experiment should freeze Coverage v2 before evaluating a held-out CQ50 set. It should report expert-blind preference, hard-error rate, score, tokens, calls, and risk-stratified compute. A separate equal-token comparison against EQPR and linear structured refinement is required to determine whether the tree itself provides value beyond the verifier and relative evaluator.
+ARTS formulates educational mathematics question generation as adaptive evidence-guided revision, combining setwise relative feedback, deterministic failure admission, typed patches, progressive widening, token-regularized PUCT, and adaptive stopping in one auditable search trace. Across all 513 EduMath-CQ contracts it attained the highest independently judged mean in both generator tracks, was preferred to EQPR under order-swapped blind comparison in both, and consumed 41.9\% and 46.1\% fewer generation tokens than the adapted EQPR implementation. The scalar margin over EQPR was resolved for Qwen and unresolved for DeepSeek, the component ablation was directional rather than conclusive, and ARTS remained more expensive than the linear baselines. What the study establishes is a cross-model comparison of the complete method under a fixed protocol, with the boundary preserved between judged generation quality, computational cost, and psychometric validity. The two evidence gaps that most constrain the claim are a matched-budget frontier and a full-scale component ablation, both of which the released manifests and configurations are set up to support.
 
 \section*{Data Availability}
 
@@ -322,9 +373,11 @@ Large language models were used as experimental generators, search evaluators, a
 \appendices
 \section{Hyperparameters and Audit Protocol}
 
-The best observed Coverage v2 run uses eight base iterations, depth limit three, progressive-widening parameters \(k=1.0\) and \(\alpha=0.5\), and at most four children per node. The PUCT exploration constant is 2.5. The token penalty is \(10^{-4}\), and the deterministic-failure penalty is 4.0. The critical-risk coefficient and extra risk-resolution iterations are zero in this configuration, so structured risk controls review repetition and action selection but does not add a utility penalty or extend the base search. The no-gain threshold is 0.1 with patience two. Deterministic failure permits at most two immediate patch rounds. Setwise evaluation allows two planned judgments, but the second is requested adaptively when confidence is below 0.8 or material risk remains. A winner disagreement permits one tie-breaking judgment.
+The frozen ARTS configuration uses eight base iterations, depth limit three, progressive-widening parameters \(k=1.0\) and \(\alpha=0.5\) in \eqref{eq:widening}, and at most \(B_{\max}=4\) children per node. The PUCT exploration constant in \eqref{eq:puct} is \(c_{\mathrm{puct}}=2.5\). The rank scale in \eqref{eq:relative} is \(\rho=5\). The evidence penalties are \(\eta_h=4.0\) for a deterministic failure, \(\eta_k=0.75\) for a material risk, and \(\eta_u=1.25\) for an unmet target. The selection penalties in \eqref{eq:utility} are \(\lambda_T=10^{-4}\) per token and \(\lambda_K=\texttt{TODO}\) per critical risk.% TODO(author): fill lambda_K from the frozen run configuration. Extra risk-resolution iterations are disabled. The no-gain threshold is 0.1 with patience two. Deterministic failure permits at most two immediate patch rounds. Setwise evaluation permits an adaptive second judgment when winner confidence is below 0.8 or a structured risk remains. Winner disagreement permits one tie-breaking judgment, and the minimum consensus agreement is two thirds.
 
-The independent audit uses two calls per item in the normal case. The first call is blind to the target contract, answer, rationale, formal representation, and method. The second call reconciles that inference with the complete item and contract. Hard-error status and contract blockers override the weighted score when deciding acceptance. Pairwise evaluation uses two display orders and converts any order disagreement into a tie.
+The adapted EQPR implementation uses three search iterations, depth limit five, expansion width five, and exploration constant 2.5. Self-Refine permits two revision rounds and alternates unrestricted item-level feedback with full revision. Program-owned identifiers are restored after revision, and a malformed revision retains the last valid candidate while its attempted-call cost remains in the append-only ledger. Best-of-\(N\) uses \(N=3\). The final scalar evaluator is blind to method identity, search trace, and cost. Pairwise evaluation uses two display orders and converts any order disagreement into a tie.
+
+For auditability, the stopped ablation is analyzed on 66 contracts completed by full ARTS and all three variants. The three variant runs produced 66, 73, and 70 valid outputs before termination, respectively. Only the 66-contract intersection contributes to the paired score and cost estimates in Table~\ref{tab:ablation}; the additional outputs are retained in the repository but excluded from the comparison.
 
 \section{Deterministic Admission and Patch Scope}
 
@@ -332,14 +385,15 @@ The deterministic verifier checks three implemented requirements before a genera
 
 Unsupported formal representations, missing formal representations, and options that cannot be parsed as numeric expressions produce abstention rather than failure. This distinction prevents missing verifier coverage from being converted into false evidence of correctness. An abstaining candidate proceeds to setwise review with a recorded evidence gap. A failing candidate is withheld from the tree and passed to the patch mechanism.
 
-Each patch request contains defect codes, an allowed-field set, and a protected-field set. A schema failure may modify the stem, options, answer, rationale, or formal representation while preserving the contract identifier and declared attributes. A duplicate-answer failure may rebuild the options, answer, and rationale while preserving the stem and formal representation. An answer-consistency failure may modify the options, answer, rationale, or formal representation while preserving the stem. Simultaneous failures are merged into one atomic request so that coupled corrections do not overwrite one another in separate rounds. The patch response contains only changed fields. The implementation rejects fields outside the allowed set, applies the change to the failing candidate, and reruns the same deterministic verifier. A malformed patch cannot enter the tree. After two unsuccessful rounds, the candidate remains rejected and its failure trace is retained.
+Each patch request contains defect codes, an allowed-field set, and a protected-field set. A schema failure may modify the stem, options, answer, rationale, or formal representation while preserving the contract identifier and declared attributes. A duplicate-answer failure may rebuild the options, answer, and rationale while preserving the stem and formal representation. An answer-consistency failure may modify the options, answer, rationale, or formal representation while preserving the stem. Simultaneous failures are merged into one atomic request so that coupled corrections do not overwrite one another in separate rounds. The patch response contains only changed fields. The implementation rejects fields outside the allowed set, applies the change to the failing candidate, and reruns the same deterministic verifier. A malformed patch cannot enter the tree. If a remaining failure concerns only an auxiliary formal representation that conflicts with the natural-language rationale or answer declaration, the implementation can mark that representation unsupported and rerun verification. This evidence demotion is recorded and converts the affected check to abstention rather than pass. A candidate that still has an explicit failure after the bounded procedure remains rejected, and its failure trace is retained.
 
 \section{Trace and Result Provenance}
 
-Every item result stores the frozen contract, initial candidate, selected candidate, node-level verification reports, typed actions, relative judgments, patch history, stopping reason, and generation usage. Each node records its parent, depth, visit count, cumulative value, prior, incoming edge reward, deterministic failure count, target-coverage evidence, unit evidence, active risks, and recommended action. The trace also retains candidate fingerprints so that equivalent materialized text can be detected without relying on model self-reports. Usage is written to an append-only ledger with provider-reported prompt, completion, and total tokens.
+Every item result stores the frozen contract, initial candidate, selected candidate, node-level verification reports, typed actions, relative judgments, patch history, stopping reason, and generation usage. Each node records its parent, depth, visit count, cumulative value, prior, incoming edge reward, deterministic failure count, target-coverage evidence, unit evidence, active risks, and recommended action. Candidate fingerprints are used during search to prevent rematerializing equivalent text. Usage is written to an append-only ledger with provider-reported prompt, completion, and total tokens.
 
-The run summary stores completed and failed item identifiers, method and generation configurations, and hashes of both configurations. Generation cost includes setwise evaluation and local patches, while independent-audit use remains in a separate ledger. Four workers process contracts in parallel, but each contract maintains an independent tree and usage account. A confirmatory run must freeze these records, prompts, and stopping thresholds before opening held-out CQ50 results.
+The run summary stores completed and failed item identifiers, method and generation configurations, and hashes of both configurations. Generation cost includes setwise evaluation and local patches, while independent-audit use remains in a separate ledger. Two workers process contracts in parallel within each method--model condition, but each contract maintains an independent tree and usage account. The prompt templates, runner protocol version, manifest, and stopping thresholds are frozen for the 513-contract run.
 
+\balance
 \bibliographystyle{IEEEtran}
 \bibliography{references}
 

@@ -1,0 +1,184 @@
+\begin{tikzpicture}[
+  x=1cm,
+  y=1cm,
+  font=\sffamily\scriptsize,
+  flow/.style={
+    -{Latex[length=2.0mm]}, line width=.78pt, draw=black!62
+  },
+  feedback/.style={
+    -{Latex[length=2.0mm]}, line width=.84pt, draw=teal!68!black
+  },
+  failure/.style={
+    -{Latex[length=2.0mm]}, line width=.84pt, draw=red!68!black
+  },
+  context/.style={
+    rounded corners=3pt, draw=black!38, fill=black!2,
+    minimum height=9mm, align=center, inner xsep=6pt, inner ysep=3pt
+  },
+  module/.style={
+    rounded corners=3pt, draw=black!42, fill=white,
+    minimum height=17mm, align=center, inner xsep=5pt, inner ysep=4pt
+  },
+  policy/.style={
+    module, draw=teal!65!black, fill=teal!6
+  },
+  generator/.style={
+    module, draw=blue!62!black, fill=blue!6
+  },
+  verifier/.style={
+    module, draw=orange!78!black, fill=orange!9
+  },
+  judge/.style={
+    module, draw=violet!62!black, fill=violet!6
+  },
+  update/.style={
+    module, draw=teal!65!black, fill=teal!6
+  },
+  patch/.style={
+    rounded corners=3pt, draw=red!65!black, fill=red!6,
+    minimum height=12mm, align=center, inner xsep=5pt, inner ysep=3pt
+  },
+  decision/.style={
+    rounded corners=3pt, draw=teal!65!black, fill=teal!5,
+    minimum height=13mm, align=center, inner xsep=5pt, inner ysep=3pt
+  },
+  sink/.style={
+    rounded corners=3pt, draw=red!52!black, fill=red!3,
+    minimum height=9mm, align=center, inner xsep=5pt, inner ysep=3pt
+  },
+  output/.style={
+    rounded corners=3pt, draw=black!45, fill=white,
+    minimum height=12mm, align=center, inner xsep=5pt, inner ysep=3pt
+  },
+  audit/.style={
+    rounded corners=3pt, draw=violet!60!black, fill=violet!4,
+    dashed, minimum height=10mm, align=center,
+    inner xsep=6pt, inner ysep=3pt
+  },
+  note/.style={
+    rounded corners=4pt, draw=black!22, fill=white,
+    font=\sffamily\tiny, inner xsep=4pt, inner ysep=2pt
+  }
+]
+
+% Two visually separate systems: inference-time search and post-hoc evaluation.
+\fill[blue!1.6, rounded corners=4pt] (-.35,1.00) rectangle (16.75,8.03);
+\draw[blue!17, rounded corners=4pt, line width=.55pt]
+  (-.35,1.00) rectangle (16.75,8.03);
+\fill[violet!2.5, rounded corners=3pt] (-.35,-.05) rectangle (16.75,.84);
+\draw[violet!27, rounded corners=3pt, dashed, line width=.55pt]
+  (-.35,-.05) rectangle (16.75,.84);
+
+\node[anchor=west, font=\sffamily\tiny\bfseries, text=blue!62!black]
+  at (-.08,7.78) {INFERENCE-TIME SEARCH};
+\node[anchor=west, font=\sffamily\tiny\bfseries, text=violet!60!black]
+  at (-.08,.61) {POST-HOC EVALUATION};
+
+% The contract is persistent read-only context rather than a mutable tree state.
+\node[context, text width=151mm] (contract) at (8.20,7.28) {
+  \textbf{Frozen educational contract \(d\) (read only)}
+  \quad target knowledge \(\cdot\) context \(\cdot\) forbidden scope
+  \(\cdot\) cognitive demand \(\cdot\) answer requirements
+};
+
+% Main expansion path. Text labels live inside modules, leaving connectors clear.
+\node[policy, text width=29mm] (tree) at (1.45,5.02) {
+  \textbf{Admitted-state tree}\\[-1pt]
+  item + thought + verification / risk\\
+  visits / value / tokens\\[2pt]
+  \textbf{PUCT selects; widening exposes action}
+};
+
+\node[generator, text width=22mm] (revision) at (4.80,5.02) {
+  \textbf{Typed LLM revision}\\
+  apply the selected action\\
+  to the parent trajectory\\
+  materialize a challenger
+};
+
+\node[verifier, text width=23mm] (gate) at (7.82,5.02) {
+  \textbf{Deterministic gate}\\
+  schema \(\cdot\) uniqueness\\
+  answer/key consistency\\[2pt]
+  pass: \(+\) \(\cdot\) abstain: \(0\)
+};
+
+\node[judge, text width=28mm] (setwise) at (11.18,5.02) {
+  \textbf{Setwise relative review}\\
+  read-only global incumbent\\
+  + admissible challengers\\
+  random IDs; repeat on\\
+  low confidence or risk
+};
+
+\node[update, text width=27mm] (treeupdate) at (14.80,5.02) {
+  \textbf{Reward, admit, back up}\\
+  relative rank + process evidence\\
+  add the admissible child\\
+  backpropagate the selected path
+};
+
+\draw[flow] (tree) -- (revision);
+\draw[flow] (revision) -- (gate);
+\draw[flow, draw=teal!64!black] (gate) --
+  node[above, fill=blue!1.6, inner sep=.8pt, font=\sffamily\tiny,
+  text=teal!58!black] {pass / abstain} (setwise);
+\draw[flow] (setwise) -- (treeupdate);
+
+% Read-only anchor input is separate from the challenger path.
+\draw[feedback, dashed]
+  (tree.north) -- (1.45,6.25) -- node[above, font=\sffamily\tiny,
+    text=teal!58!black] {read-only global incumbent anchor}
+  (11.18,6.25) -- (setwise.north);
+
+% Only an explicit deterministic failure enters the bounded local repair loop.
+\node[patch, text width=30mm] (patch) at (7.82,3.10) {
+  \textbf{Fail-only Patch (\(\leq2\))}\\
+  edit allowed fields; protect invariants\\
+  recheck with the same verifier
+};
+\node[sink, text width=31mm] (withhold) at (7.82,1.57) {
+  \textbf{Still fail: reject the edge}\\
+  withhold from tree; retain the repair trace
+};
+\draw[failure] (gate) -- node[left, font=\sffamily\tiny,
+  text=red!62!black] {fail} (patch);
+\draw[failure] (patch.east) -- ++(.28,0) |- node[pos=.32, right,
+  font=\sffamily\tiny, text=red!62!black] {recheck} (gate.south east);
+\draw[failure] (patch) -- (withhold);
+
+% Stopping follows reward fusion, node creation, and backpropagation.
+\node[decision, text width=32mm] (stop) at (14.80,3.18) {
+  \textbf{Adaptive continuation}\\
+  stop: 8-iteration cap or tree exhaustion\\
+  or two risk-free rounds with\\
+  agreement \(\geq2/3\) and gain \(<0.1\)
+};
+\node[output, text width=29mm] (selected) at (14.80,1.56) {
+  \textbf{Best admissible item}\\
+  selected state + machine-readable trace
+};
+\draw[flow] (treeupdate) -- (stop);
+\draw[flow] (stop) -- node[right, font=\sffamily\tiny] {stop} (selected);
+
+% A single unobstructed continuation loop returns to the selector, not the root.
+\draw[feedback] (stop.east) -- (16.55,3.18) -- (16.55,6.60)
+  -- node[pos=.18, below, font=\sffamily\tiny, text=teal!58!black]
+  {continue: select another expandable subtree}
+  (.15,6.60) |- (tree.north west);
+
+% External evaluation is one-way and cannot influence the search reward.
+\node[audit, text width=66mm] (audit) at (11.42,.39) {
+  \textbf{Masked experiment outcomes only:}
+  common 0--10 scalar audit + order-swapped pairwise judgment
+  \quad \(\mid\) \quad never reused as search reward
+};
+\draw[flow, dashed, draw=violet!62!black]
+  (selected.south) -- ++(0,-.34) -| (audit.east);
+\node[anchor=east, font=\sffamily\tiny, text=black!52, align=right]
+  at (7.78,.39) {
+  Initialization uses the same fail-only gate before the root enters the tree.\\
+  The root absolute critic supplies only the first revision direction.
+};
+
+\end{tikzpicture}

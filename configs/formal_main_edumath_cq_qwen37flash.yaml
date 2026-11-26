@@ -30,8 +30,18 @@ generation:
     enable_thinking: false
 
 methods:
+  - direct
+  - plan_then_generate
+  - best_of_n
+  - structured_self_refine
   - eqpr
   - cars_incumbent_anchored
+
+best_of_n:
+  n: 3
+
+structured_self_refine:
+  max_rounds: 2
 
 eqpr:
   protocol: official_budget_local_reimplementation_v1

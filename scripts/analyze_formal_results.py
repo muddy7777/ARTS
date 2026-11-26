@@ -128,14 +128,13 @@ def main() -> None:
             by_method[method][str(row["contract_id"])] = row
 
     incomplete = {
-        method: len(rows)
+        method: {
+            "observed": len(rows),
+            "missing": expected - len(rows),
+        }
         for method, rows in by_method.items()
         if len(rows) != expected
     }
-    if incomplete:
-        raise SystemExit(
-            f"Expected {expected} scores per method; observed: {incomplete}"
-        )
 
     rng = random.Random(args.seed)
     summary: dict[str, Any] = {
@@ -149,6 +148,7 @@ def main() -> None:
             "seed": args.seed,
             "multiple_comparison_correction": "Holm",
         },
+        "incomplete_methods": incomplete,
     }
 
     for method, rows_by_contract in by_method.items():
@@ -162,6 +162,8 @@ def main() -> None:
         )
         summary["methods"][method] = {
             "n": len(scores),
+            "expected_n": expected,
+            "completion_rate": len(scores) / expected,
             "mean_score": statistics.mean(scores),
             "bootstrap_mean_95_ci": bootstrap_mean_ci(
                 scores,
@@ -191,10 +193,13 @@ def main() -> None:
     for method in methods:
         if method == "eqpr":
             continue
+        paired_contract_ids = sorted(
+            set(by_method[method]).intersection(eqpr)
+        )
         differences = [
             float(by_method[method][contract_id]["score"])
-            - float(eqpr_row["score"])
-            for contract_id, eqpr_row in eqpr.items()
+            - float(eqpr[contract_id]["score"])
+            for contract_id in paired_contract_ids
         ]
         pvalue = paired_permutation_pvalue(
             differences,
@@ -203,6 +208,8 @@ def main() -> None:
         )
         raw_pvalues[method] = pvalue
         summary["paired_against_eqpr"][method] = {
+            "n": len(differences),
+            "expected_n": expected,
             "mean_difference_method_minus_eqpr": statistics.mean(differences),
             "bootstrap_mean_difference_95_ci": bootstrap_mean_ci(
                 differences,

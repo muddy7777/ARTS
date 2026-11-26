@@ -1,3 +1,4 @@
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,11 @@ def test_safe_numeric_eval_supports_arithmetic_and_symbols() -> None:
 def test_safe_numeric_eval_rejects_calls_and_attributes() -> None:
     with pytest.raises(UnsafeExpression):
         safe_numeric_eval("__import__('os').system('echo unsafe')", {})
+
+
+def test_safe_numeric_eval_rejects_nonscalar_symbol_values() -> None:
+    with pytest.raises(UnsafeExpression, match="numeric scalars"):
+        safe_numeric_eval("x + 1", {"x": [2]})
 
 
 def test_numeric_verifier_honors_displayed_rounding_precision() -> None:
@@ -51,6 +57,16 @@ def test_gold_item_passes_hard_gate_but_requires_soft_review() -> None:
     assert report.gate_passed
     assert report.decision == AuditDecision.REVIEW
     assert not report.hard_failures
+
+
+def test_candidate_normalizes_list_tolerance_from_model_output() -> None:
+    payload = deepcopy(read_jsonl(CASES)[0]["item"])
+    payload["formal_representation"]["tolerance"] = [1e-6]
+
+    item = CandidateItem.from_dict(payload)
+
+    assert item.formal_representation is not None
+    assert item.formal_representation.tolerance == 1e-6
 
 
 def test_adversarial_cases_are_all_detected_without_gold_false_positive() -> None:

@@ -128,8 +128,19 @@ class FormalRepresentation:
             kind=str(data.get("kind", "")),
             expression=str(data.get("expression", "")),
             symbols=dict(data.get("symbols", {})),
-            tolerance=float(data.get("tolerance", 1e-9)),
+            tolerance=_coerce_tolerance(data.get("tolerance", 1e-9)),
         )
+
+
+def _coerce_tolerance(value: Any) -> float:
+    """Normalize a model-emitted tolerance without rejecting the whole item."""
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else 1e-9
+    try:
+        tolerance = float(value)
+    except (TypeError, ValueError):
+        return 1e-9
+    return tolerance if tolerance >= 0 else 1e-9
 
 
 @dataclass

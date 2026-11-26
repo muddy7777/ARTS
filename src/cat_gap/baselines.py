@@ -5,9 +5,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from .diagnosis import PatchRequest, diagnose
-from .llm import JSONClient
+from .llm import JSONClient, LLMError
 from .models import CandidateItem, GapContract, UsageCost, VerificationReport
-from .prompts import direct_generation_messages, structured_patch_messages
+from .prompts import (
+    direct_generation_messages,
+    self_refine_feedback_messages,
+    self_refine_revision_messages,
+    structured_patch_messages,
+)
 from .verification import verify_candidate
 
 
@@ -48,6 +53,100 @@ class DirectGenerator:
             cost=response.usage,
             trace=[{"stage": "generate", "model": response.model, "cost": response.usage.to_dict()}],
             termination_reason="single_pass_complete",
+        )
+
+
+class SelfRefine:
+    """Standard full-item Self-Refine loop without tools or verifier triggering."""
+
+    name = "self_refine"
+
+    def __init__(self, client: JSONClient, max_rounds: int = 2):
+        self.client = client
+        self.max_rounds = max_rounds
+
+    def run(self, contract: GapContract, item_id: str) -> MethodResult:
+        initial = self.client.complete_json(direct_generation_messages(contract, item_id))
+        item = CandidateItem.from_dict(initial.payload)
+        total_cost = UsageCost()
+        total_cost.add(initial.usage)
+        trace: list[dict[str, Any]] = [
+            {"stage": "generate", "model": initial.model, "cost": initial.usage.to_dict()}
+        ]
+        termination_reason = "max_rounds"
+
+        for round_index in range(1, self.max_rounds + 1):
+            feedback_response = self.client.complete_json(
+                self_refine_feedback_messages(contract, item, round_index)
+            )
+            total_cost.add(feedback_response.usage)
+            should_refine = bool(feedback_response.payload.get("should_refine", True))
+            feedback = str(feedback_response.payload.get("feedback", "")).strip()
+            trace.append(
+                {
+                    "stage": "feedback",
+                    "round": round_index,
+                    "should_refine": should_refine,
+                    "feedback": feedback,
+                    "model": feedback_response.model,
+                    "cost": feedback_response.usage.to_dict(),
+                }
+            )
+            if not should_refine:
+                termination_reason = "feedback_satisfied"
+                break
+            if not feedback:
+                termination_reason = "empty_feedback"
+                break
+
+            try:
+                revision_response = self.client.complete_json(
+                    self_refine_revision_messages(
+                        contract, item, feedback, round_index
+                    )
+                )
+            except LLMError as exc:
+                failed_usage = getattr(exc, "usage", None)
+                if isinstance(failed_usage, UsageCost):
+                    total_cost.add(failed_usage)
+                trace.append(
+                    {
+                        "stage": "refine_failed",
+                        "round": round_index,
+                        "error_type": type(exc).__name__,
+                        "error": str(exc),
+                        "cost": (
+                            failed_usage.to_dict()
+                            if isinstance(failed_usage, UsageCost)
+                            else UsageCost().to_dict()
+                        ),
+                    }
+                )
+                termination_reason = "revision_failed_keep_previous"
+                break
+            revised_payload = deepcopy(revision_response.payload)
+            revised_payload["id"] = item.id
+            revised_payload["contract_id"] = contract.id
+            revised = CandidateItem.from_dict(revised_payload)
+            item = revised
+            total_cost.add(revision_response.usage)
+            trace.append(
+                {
+                    "stage": "refine",
+                    "round": round_index,
+                    "model": revision_response.model,
+                    "cost": revision_response.usage.to_dict(),
+                }
+            )
+
+        report = verify_candidate(item, contract)
+        return MethodResult(
+            method=self.name,
+            item=item,
+            report=report,
+            cost=total_cost,
+            trace=trace,
+            termination_reason=termination_reason,
         )
 
 
@@ -144,4 +243,3 @@ def _would_exceed_budget(
     return cost.calls + extra_calls > contract.budget.max_calls or (
         cost.total_tokens >= contract.budget.max_total_tokens
     )
-

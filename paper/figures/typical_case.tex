@@ -1,0 +1,123 @@
+\begin{tikzpicture}[
+  x=1cm,
+  y=1cm,
+  font=\sffamily\scriptsize,
+  panel/.style={
+    rounded corners=3pt, line width=.7pt, inner sep=0pt,
+    minimum height=5.15cm
+  },
+  tag/.style={
+    rounded corners=2pt, inner xsep=5pt, inner ysep=2.5pt,
+    font=\sffamily\scriptsize\bfseries
+  },
+  body/.style={
+    anchor=north west, align=left, font=\sffamily\scriptsize
+  },
+  trace/.style={
+    rounded corners=2pt, align=center, minimum height=8mm,
+    inner xsep=4pt, inner ysep=3pt, font=\sffamily\scriptsize
+  },
+  arrow/.style={
+    -{Latex[length=2.0mm]}, line width=.78pt, draw=black!58
+  }
+]
+
+% Shared contract and explicit independence of the two method runs.
+\node[
+  draw=black!42, fill=black!3, rounded corners=3pt,
+  minimum width=16.9cm, minimum height=.78cm, align=center
+] at (8.0,5.72) {
+  \textbf{Independent Qwen runs under one EduMath-CQ contract}\quad
+  polygon diagonals \(\cdot\) triangulation
+  \(\cdot\) application-level single-answer MCQ
+};
+
+% EQPR outcome.
+\node[panel, draw=red!66!black, fill=red!2, minimum width=5.75cm]
+  at (2.50,2.68) {};
+\node[tag, draw=red!66!black, fill=red!12, text=red!58!black,
+      anchor=north west] at (-.18,5.05)
+  {EQPR \hspace{3pt} final audit: 2/10};
+\node[body, text width=5.15cm] at (-.03,4.54) {
+  \textbf{Generated item}\par
+  Diagonals from one vertex divide a convex \(n\)-gon
+  into \(n-2\) triangles. If 12 triangles are formed,
+  what is \(n\)?\par
+  \vspace{5pt}
+  A. \(10\)\quad
+  \textcolor{red!66!black}{\textbf{B. \(11\) (declared)}}\quad
+  C. \(12\)\quad D. \(13\)\par
+  \vspace{7pt}
+  \textbf{Direct check}\par
+  \(n-2=12\Rightarrow n=14\).\par
+  No option equals 14. The saved formal target is 25,
+  which also matches no option.
+};
+\node[
+  draw=red!58!black, fill=red!8, rounded corners=2pt,
+  align=left, text width=4.90cm, inner xsep=5pt, inner ysep=4pt,
+  anchor=south west
+] at (-.03,.22) {
+  \textcolor{red!62!black}{\textbf{Deterministic fail:}}
+  \texttt{unique\_answer} + \texttt{answer\_consistency}.
+};
+
+% ARTS mechanism trace.
+\node[panel, draw=black!38, fill=black!1, minimum width=4.25cm]
+  at (8.02,2.68) {};
+\node[tag, draw=black!45, fill=black!7, text=black!75,
+      anchor=north west] at (6.02,5.05)
+  {ARTS admission trace};
+
+\node[trace, draw=red!66!black, fill=red!8, text width=3.42cm]
+  (fail) at (8.02,4.21) {
+  \textcolor{red!62!black}{\textbf{Deterministic fail}}\\
+  \texttt{answer\_consistency}
+};
+\node[trace, draw=blue!62!black, fill=blue!7, text width=3.42cm]
+  (patch) at (8.02,2.93) {
+  \textbf{Typed local repair}\\
+  changed: answer + rationale\\
+  stem, options, and\\
+  formal target protected
+};
+\node[trace, draw=teal!66!black, fill=teal!9, text width=3.42cm]
+  (pass) at (8.02,1.64) {
+  \textcolor{teal!54!black}{\textbf{Recheck: pass}}\\
+  \texttt{after\_failures: []}\\
+  admit challenger to tree
+};
+\draw[arrow, draw=red!62!black] (fail) -- (patch);
+\draw[arrow, draw=teal!62!black] (patch) -- (pass);
+
+% ARTS final outcome.
+\node[panel, draw=teal!66!black, fill=teal!2, minimum width=5.75cm]
+  at (13.53,2.68) {};
+\node[tag, draw=teal!66!black, fill=teal!12, text=teal!52!black,
+      anchor=north west] at (10.85,5.05)
+  {ARTS \hspace{3pt} final audit: 7/10};
+\node[body, text width=5.15cm] at (11.00,4.54) {
+  \textbf{Selected item}\par
+  A convex polygon has interior-angle sum
+  \(1260^\circ\). How many diagonals can be drawn
+  from one vertex?\par
+  \vspace{4pt}
+  A. \(4\)\quad B. \(5\)\quad
+  \textcolor{teal!56!black}{\textbf{C. \(6\)}}\quad D. \(7\)\par
+  \vspace{7pt}
+  \textbf{Consistent solution}\par
+  \((N-2)180^\circ=1260^\circ\Rightarrow N=9\).\par
+  One vertex connects by diagonal to all but itself
+  and its two neighbors, so \(N-3=6\).\par
+  Only option C matches.
+};
+\node[
+  draw=teal!58!black, fill=teal!8, rounded corners=2pt,
+  align=left, text width=4.90cm, inner xsep=5pt, inner ysep=4pt,
+  anchor=south west
+] at (11.00,.22) {
+  \textcolor{teal!54!black}{\textbf{Admissible item:}}
+  formal value, options, key, and rationale agree.
+};
+
+\end{tikzpicture}

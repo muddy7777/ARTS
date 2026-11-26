@@ -21,4 +21,63 @@ outputs/*
 !outputs/.gitkeep
 data/raw/
 data/processed/
+tmp/
+output/pdf/*.log
+output/pdf/*.blg
 
+# Local operating-system metadata
+._*
+**/._*
+.DS_Store
+**/.DS_Store
+
+# Runtime outputs, downloaded data, and temporary files
+/output/
+/outputs/*
+!/outputs/.gitkeep
+/tmp/
+/data/raw/
+/data/processed/
+/data/pilot/
+
+# Keep the mixed-set ID manifest needed by the ablation configurations
+/data/manifests/*
+!/data/manifests/edumath_cq513_mixed_v1.json
+!/data/manifests/edumath_cq_formal_test_v1.json
+
+# Archive only the formal and ablation configurations needed for the paper
+/configs/*
+!/configs/ablation_cq513_deepseek_base.yaml
+!/configs/ablation_cq513_deepseek_fixed_width.yaml
+!/configs/ablation_cq513_deepseek_no_immediate_patch.yaml
+!/configs/ablation_cq513_deepseek_no_process_evidence.yaml
+!/configs/contract.schema.v1.json
+!/configs/formal_main_edumath_cq_deepseekv4flash.yaml
+!/configs/formal_main_edumath_cq_qwen37flash.yaml
+
+# Keep reusable scripts that prepare, run, analyze, and plot the formal study
+/scripts/*
+!/scripts/analyze_cars_ablation.py
+!/scripts/analyze_combined_cq513.py
+!/scripts/analyze_formal_results.py
+!/scripts/complete_formal_experiment.sh
+!/scripts/plot_combined_paper_figures.py
+!/scripts/prepare_edumath_cq513_combined.py
+!/scripts/prepare_edumath_formal_splits.py
+!/scripts/run_cars_ablation.sh
+!/scripts/run_full_pairwise_matrix.py
+!/scripts/run_standard_self_refine_cq513.sh
+
+# LaTeX build intermediates and the compiled manuscript
+/paper/*.aux
+/paper/*.bbl
+/paper/*.blg
+/paper/*.log
+/paper/*.out
+/paper/*.synctex.gz
+/paper/*.pdf
+/paper/figures/*.png
+/paper/FIGURE_*.md
+
+# Local result summaries are reproducible from the run outputs
+/reports/*

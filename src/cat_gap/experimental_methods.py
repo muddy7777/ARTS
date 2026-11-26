@@ -482,8 +482,10 @@ class CATGapRepairSearch:
         max_children_per_node: int | None = None,
         max_duplicate_attempts: int = 2,
         max_critical_duplicate_attempts: int = 0,
+        use_typed_actions: bool = False,
         material_risk_penalty: float = 0.0,
         unmet_target_penalty: float = 0.0,
+        use_structured_process_evidence: bool = True,
         critical_risk_penalty: float = 0.0,
         final_setwise_candidates: int = 1,
         final_setwise_repeats: int = 2,
@@ -530,8 +532,12 @@ class CATGapRepairSearch:
         self.max_critical_duplicate_attempts = (
             max_critical_duplicate_attempts
         )
+        self.use_typed_actions = use_typed_actions
         self.material_risk_penalty = material_risk_penalty
         self.unmet_target_penalty = unmet_target_penalty
+        self.use_structured_process_evidence = (
+            use_structured_process_evidence
+        )
         self.critical_risk_penalty = critical_risk_penalty
         self.final_setwise_candidates = final_setwise_candidates
         self.final_setwise_repeats = final_setwise_repeats
@@ -1006,12 +1012,12 @@ class CARSParentAnchored(CATGapRepairSearch):
                             ),
                             action_focus=(
                                 action_focus
-                                if self.progressive_widening
+                                if self.use_typed_actions
                                 else None
                             ),
                             unmet_targets=(
                                 parent.unmet_targets
-                                if self.progressive_widening
+                                if self.use_structured_process_evidence
                                 else ()
                             ),
                         )
@@ -1032,7 +1038,7 @@ class CARSParentAnchored(CATGapRepairSearch):
                     continue
                 action = (
                     f"eqpr_reflection:{action_focus}"
-                    if self.progressive_widening
+                    if self.use_typed_actions
                     else "eqpr_reflection"
                 )
                 report = verify_candidate(item, contract)
@@ -1152,27 +1158,31 @@ class CARSParentAnchored(CATGapRepairSearch):
                 else 0.0
             )
             anchor_feedback = consensus.feedback["anchor"]
-            anchor.risk_flags = tuple(
-                dict.fromkeys(
-                    (*anchor.risk_flags, *anchor_feedback.risk_flags)
-                )
-            )
-            anchor.unmet_targets = tuple(
-                dict.fromkeys(
-                    (
-                        *anchor.unmet_targets,
-                        *anchor_feedback.unmet_targets,
+            if self.use_structured_process_evidence:
+                anchor.risk_flags = tuple(
+                    dict.fromkeys(
+                        (*anchor.risk_flags, *anchor_feedback.risk_flags)
                     )
                 )
-            )
-            anchor.unit_consistent = anchor_feedback.unit_consistent
-            anchor.unit_evidence = anchor_feedback.unit_evidence
-            if anchor_feedback.recommended_action != "holistic":
-                anchor.recommended_action = (
-                    anchor_feedback.recommended_action
+                anchor.unmet_targets = tuple(
+                    dict.fromkeys(
+                        (
+                            *anchor.unmet_targets,
+                            *anchor_feedback.unmet_targets,
+                        )
+                    )
                 )
-            anchor_risk_count = len(anchor_feedback.risk_flags)
-            anchor_unmet_count = len(anchor_feedback.unmet_targets)
+                anchor.unit_consistent = anchor_feedback.unit_consistent
+                anchor.unit_evidence = anchor_feedback.unit_evidence
+                if anchor_feedback.recommended_action != "holistic":
+                    anchor.recommended_action = (
+                        anchor_feedback.recommended_action
+                    )
+                anchor_risk_count = len(anchor_feedback.risk_flags)
+                anchor_unmet_count = len(anchor_feedback.unmet_targets)
+            else:
+                anchor_risk_count = 0
+                anchor_unmet_count = 0
             for generated_index, (
                 item,
                 report,
@@ -1194,10 +1204,14 @@ class CARSParentAnchored(CATGapRepairSearch):
                 risk_delta = (
                     len(candidate_feedback.risk_flags)
                     - anchor_risk_count
+                    if self.use_structured_process_evidence
+                    else 0
                 )
                 unmet_delta = (
                     len(candidate_feedback.unmet_targets)
                     - anchor_unmet_count
+                    if self.use_structured_process_evidence
+                    else 0
                 )
                 anchor_delta = structured_relative_reward(
                     rank_delta=rank_delta,
@@ -1246,12 +1260,30 @@ class CARSParentAnchored(CATGapRepairSearch):
                     validation=validation,
                     setwise_repeats_used=consensus.repeats,
                     repair_history=repair_history,
-                    risk_flags=candidate_feedback.risk_flags,
-                    unmet_targets=candidate_feedback.unmet_targets,
-                    unit_consistent=candidate_feedback.unit_consistent,
-                    unit_evidence=candidate_feedback.unit_evidence,
+                    risk_flags=(
+                        candidate_feedback.risk_flags
+                        if self.use_structured_process_evidence
+                        else ()
+                    ),
+                    unmet_targets=(
+                        candidate_feedback.unmet_targets
+                        if self.use_structured_process_evidence
+                        else ()
+                    ),
+                    unit_consistent=(
+                        candidate_feedback.unit_consistent
+                        if self.use_structured_process_evidence
+                        else None
+                    ),
+                    unit_evidence=(
+                        candidate_feedback.unit_evidence
+                        if self.use_structured_process_evidence
+                        else ""
+                    ),
                     recommended_action=(
                         candidate_feedback.recommended_action
+                        if self.use_structured_process_evidence
+                        else "holistic"
                     ),
                 )
                 nodes[next_id] = child

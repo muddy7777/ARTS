@@ -39,6 +39,60 @@ def direct_generation_messages(contract: GapContract, item_id: str) -> list[dict
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
+def self_refine_feedback_messages(
+    contract: GapContract,
+    item: CandidateItem,
+    round_index: int,
+) -> list[dict[str, str]]:
+    system = (
+        "你是数学教育题目审阅者。请依据需求契约审阅完整候选题，"
+        "检查数学正确性、答案与解析一致性、知识目标覆盖、认知层级、"
+        "情境与单位、选项和干扰项质量以及表述清晰度。"
+        "不要调用外部工具，不要改写题目。只输出合法 JSON object。"
+    )
+    user = f"""
+Self-Refine 轮次: {round_index}
+需求契约:
+{json.dumps(contract.to_dict(), ensure_ascii=False, indent=2)}
+
+当前候选题:
+{json.dumps(item.to_dict(), ensure_ascii=False, indent=2)}
+
+输出字段必须是：
+{{
+  "should_refine": true或false,
+  "feedback": "具体、可执行的审阅意见；若无需修改则说明理由"
+}}
+"""
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+def self_refine_revision_messages(
+    contract: GapContract,
+    item: CandidateItem,
+    feedback: str,
+    round_index: int,
+) -> list[dict[str, str]]:
+    system = (
+        "你是数学教育题目修订者。请依据审阅意见修订完整候选题。"
+        "允许重写题干、选项、答案、解析、形式表示和出题思路，"
+        "但必须保持 id、contract_id 和需求契约不变。"
+        "只输出完整、合法的候选题 JSON object。"
+    )
+    user = f"""
+Self-Refine 轮次: {round_index}
+需求契约:
+{json.dumps(contract.to_dict(), ensure_ascii=False, indent=2)}
+
+当前候选题:
+{json.dumps(item.to_dict(), ensure_ascii=False, indent=2)}
+
+审阅意见:
+{feedback}
+"""
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
 def structured_patch_messages(
     contract: GapContract,
     item: CandidateItem,

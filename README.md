@@ -33,6 +33,8 @@
 
 ## 本地运行
 
+EduMath-CQ 原始题目、由题库生成的 contracts/gold 文件和实验输出均保留在本地，不纳入 Git 存档。运行正式配置前，需要按配置中的路径准备获授权的数据文件；仓库只保存方法代码、测试样例、正式实验配置和必要的数据 ID 清单。
+
 ```bash
 python3 -m pytest -q
 
@@ -88,7 +90,7 @@ PYTHONPATH=src python3 -m cat_gap.cli score-development \
   --resume
 ```
 
-开发对比结果见 `reports/edumath_cq10_method_comparison.md`。
+开发对比报告保留在本地 `reports/` 目录，不纳入代码存档。
 
 扩大后的 CQ50 运行使用冻结配置 `configs/edumath_cq50.yaml`：
 
@@ -110,5 +112,4 @@ PYTHONPATH=src python3 -m cat_gap.cli score-development \
 python3 scripts/analyze_cq50_results.py
 ```
 
-CQ50 完整对比与 CAT 失效机制分析见
-`reports/edumath_cq50_method_comparison.md`。
+CQ50 完整对比与 CAT 失效机制分析报告保留在本地 `reports/` 目录，不纳入代码存档。

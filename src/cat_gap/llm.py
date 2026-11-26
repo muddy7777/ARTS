@@ -106,7 +106,9 @@ class OpenAICompatibleJSONClient:
                 model=response_model,
                 usage=total_usage,
             )
-        raise last_parse_error or LLMError("Failed to obtain valid JSON")
+        error = last_parse_error or LLMError("Failed to obtain valid JSON")
+        error.usage = total_usage
+        raise error
 
     def _complete_content(
         self, messages: list[dict[str, str]], *, max_tokens: int | None = None

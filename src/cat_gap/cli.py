@@ -10,7 +10,7 @@ from typing import Any
 import yaml
 
 from .audit import run_adversarial_audit
-from .baselines import DirectGenerator, StructuredSelfRefine
+from .baselines import DirectGenerator, SelfRefine, StructuredSelfRefine
 from .contracts import contract_hash, load_contract
 from .contracts import validate_contract
 from .io import read_json, read_jsonl, write_json, write_jsonl
@@ -32,6 +32,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 METHOD_NAMES = [
     "direct",
     "plan_then_generate",
+    "self_refine",
     "structured_self_refine",
     "best_of_n",
     "eqpr",
@@ -504,6 +505,10 @@ def _make_runner(
         return DirectGenerator(client)
     if method_name == "plan_then_generate":
         return PlanThenGenerate(client)
+    if method_name == "self_refine":
+        return SelfRefine(
+            client, max_rounds=int(config["self_refine"]["max_rounds"])
+        )
     if method_name == "structured_self_refine":
         return StructuredSelfRefine(
             client, max_rounds=int(config["structured_self_refine"]["max_rounds"])
@@ -618,11 +623,20 @@ def _make_runner(
             max_critical_duplicate_attempts=int(
                 section.get("max_critical_duplicate_attempts", 0)
             ),
+            use_typed_actions=bool(
+                section.get(
+                    "use_typed_actions",
+                    section.get("progressive_widening", False),
+                )
+            ),
             material_risk_penalty=float(
                 section.get("material_risk_penalty", 0.0)
             ),
             unmet_target_penalty=float(
                 section.get("unmet_target_penalty", 0.0)
+            ),
+            use_structured_process_evidence=bool(
+                section.get("use_structured_process_evidence", True)
             ),
             critical_risk_penalty=float(
                 section.get("critical_risk_penalty", 0.0)
@@ -715,11 +729,20 @@ def _make_runner(
             max_critical_duplicate_attempts=int(
                 section.get("max_critical_duplicate_attempts", 0)
             ),
+            use_typed_actions=bool(
+                section.get(
+                    "use_typed_actions",
+                    section.get("progressive_widening", False),
+                )
+            ),
             material_risk_penalty=float(
                 section.get("material_risk_penalty", 0.0)
             ),
             unmet_target_penalty=float(
                 section.get("unmet_target_penalty", 0.0)
+            ),
+            use_structured_process_evidence=bool(
+                section.get("use_structured_process_evidence", True)
             ),
             critical_risk_penalty=float(
                 section.get("critical_risk_penalty", 0.0)

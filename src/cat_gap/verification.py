@@ -273,7 +273,12 @@ def safe_numeric_eval(expression: str, symbols: dict[str, Any] | Any) -> float:
         tree = ast.parse(expression, mode="eval")
     except SyntaxError as exc:
         raise UnsafeExpression("invalid syntax") from exc
-    symbol_values = {str(name): float(value) for name, value in dict(symbols).items()}
+    try:
+        symbol_values = {
+            str(name): float(value) for name, value in dict(symbols).items()
+        }
+    except (TypeError, ValueError) as exc:
+        raise UnsafeExpression("symbol values must be numeric scalars") from exc
 
     def evaluate(node: ast.AST) -> float:
         if isinstance(node, ast.Expression):
